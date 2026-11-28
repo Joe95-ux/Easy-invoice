@@ -44,6 +44,9 @@ export async function POST(request: Request) {
       subject: parsed.data.subject,
       message: parsed.data.message,
       name: parsed.data.name,
+      followUpAfterDays: parsed.data.followUpAfterDays,
+      followUpSubject: parsed.data.followUpSubject,
+      followUpMessage: parsed.data.followUpMessage,
     });
     scheduleRetentionBatch(campaign.id, await getAppOrigin());
 

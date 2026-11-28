@@ -14,20 +14,23 @@ import {
   RETENTION_MAX_RECIPIENTS,
   serializeRetentionCampaign,
 } from "@/lib/retention/service";
-import { scheduleRetentionBatch } from "@/lib/retention/dispatch";
+import { runDueRetentionFollowUps, scheduleRetentionBatch } from "@/lib/retention/dispatch";
 import { canWriteDocuments } from "@/lib/team";
 
 export default async function RetentionPage() {
   const member = await requireMember();
+  const origin = await getAppOrigin();
+  await runDueRetentionFollowUps(origin, member.companyId);
   const [counts, campaigns] = await Promise.all([
     countRetentionSegments(member.companyId),
     getRetentionCampaigns(member.companyId),
   ]);
 
-  const sending = campaigns.filter((campaign) => campaign.status === "SENDING");
-  if (sending.length > 0) {
-    const origin = await getAppOrigin();
-    for (const campaign of sending) scheduleRetentionBatch(campaign.id, origin);
+  for (const campaign of campaigns) {
+    if (campaign.status === "SENDING") scheduleRetentionBatch(campaign.id, origin);
+    if (campaign.followUp?.status === "SENDING") {
+      scheduleRetentionBatch(campaign.followUp.id, origin);
+    }
   }
 
   return (

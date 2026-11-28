@@ -7,6 +7,7 @@ import { prisma } from "@/lib/db";
 import { getAppOrigin } from "@/lib/app-url";
 import {
   assertProFeature,
+  isProPlan,
   PlanLimitError,
 } from "@/lib/billing/entitlements";
 import { isEmailConfigured, sendRetentionEmail } from "@/lib/email";
@@ -24,6 +25,26 @@ const SEND_STATUS_RANK: Record<RetentionSendStatus, number> = {
 
 /** Emails per background batch. Kept small so one invocation stays inside a function timeout. */
 export const RETENTION_SEND_BATCH = 8;
+
+export const RETENTION_FOLLOW_UP_DAYS = [7, 14, 30, 60] as const;
+
+const followUpSummarySelect = {
+  id: true,
+  status: true,
+  sentAt: true,
+  sentCount: true,
+  failedCount: true,
+  recipientCount: true,
+} as const;
+
+type RetentionFollowUpSummary = {
+  id: string;
+  status: RetentionCampaignStatus;
+  sentAt: Date | null;
+  sentCount: number;
+  failedCount: number;
+  recipientCount: number;
+};
 
 type RetentionSendRecord = {
   id: string;
@@ -45,8 +66,13 @@ type RetentionCampaignRecord = {
   recipientCount: number;
   sentCount: number;
   failedCount: number;
+  followUpAfterDays: number | null;
+  followUpSubject: string | null;
+  followUpMessage: string | null;
+  followUpResolvedAt: Date | null;
   createdAt: Date;
   member: { id: string; name: string | null; email: string } | null;
+  followUp?: RetentionFollowUpSummary | null;
   /** Present only when recipient rows were loaded. */
   sends?: RetentionSendRecord[];
 };
@@ -84,6 +110,20 @@ export function serializeRetentionCampaign(campaign: RetentionCampaignRecord) {
     recipientCount: campaign.recipientCount,
     sentCount: campaign.sentCount,
     failedCount: campaign.failedCount,
+    followUpAfterDays: campaign.followUpAfterDays,
+    followUpSubject: campaign.followUpSubject,
+    followUpMessage: campaign.followUpMessage,
+    followUpResolvedAt: campaign.followUpResolvedAt?.toISOString() ?? null,
+    followUp: campaign.followUp
+      ? {
+          id: campaign.followUp.id,
+          status: campaign.followUp.status,
+          sentAt: campaign.followUp.sentAt?.toISOString() ?? null,
+          sentCount: campaign.followUp.sentCount,
+          failedCount: campaign.followUp.failedCount,
+          recipientCount: campaign.followUp.recipientCount,
+        }
+      : null,
     createdAt: campaign.createdAt.toISOString(),
     member: campaign.member
       ? { id: campaign.member.id, name: campaign.member.name, email: campaign.member.email }
@@ -104,9 +144,10 @@ export type SerializedRetentionCampaign = ReturnType<typeof serializeRetentionCa
 
 export async function getRetentionCampaigns(companyId: string) {
   return prisma.retentionCampaign.findMany({
-    where: { companyId },
+    where: { companyId, followUpOfId: null },
     include: {
       member: { select: campaignMemberSelect },
+      followUp: { select: followUpSummarySelect },
     },
     orderBy: { createdAt: "desc" },
     take: 50,
@@ -118,6 +159,7 @@ export async function getRetentionCampaign(companyId: string, campaignId: string
     where: { id: campaignId, companyId },
     include: {
       member: { select: campaignMemberSelect },
+      followUp: { select: followUpSummarySelect },
       sends: {
         include: { client: { select: { id: true, name: true } } },
       },
@@ -133,6 +175,9 @@ export async function sendRetentionCampaign(input: {
   subject: string;
   message: string;
   name?: string;
+  followUpAfterDays?: number;
+  followUpSubject?: string;
+  followUpMessage?: string;
 }) {
   assertProFeature(input.plan, "email_invoices");
 
@@ -166,6 +211,9 @@ export async function sendRetentionCampaign(input: {
       segment: input.segment,
       status: "SENDING",
       recipientCount: audience.length,
+      followUpAfterDays: input.followUpAfterDays ?? null,
+      followUpSubject: input.followUpSubject?.trim() || null,
+      followUpMessage: input.followUpMessage?.trim() || null,
       sends: {
         create: audience.map((client) => ({
           clientId: client.id,
@@ -176,6 +224,7 @@ export async function sendRetentionCampaign(input: {
     },
     include: {
       member: { select: campaignMemberSelect },
+      followUp: { select: followUpSummarySelect },
       sends: {
         include: { client: { select: { id: true, name: true } } },
       },
@@ -183,6 +232,140 @@ export async function sendRetentionCampaign(input: {
   });
 
   return campaign;
+}
+
+const FOLLOW_UP_ISSUE_LIMIT = 10;
+
+/** Create the one follow-up for sends that are due and still have quiet clients. */
+export async function issueDueRetentionFollowUps(companyId?: string): Promise<string[]> {
+  const now = new Date();
+  const parents = await prisma.retentionCampaign.findMany({
+    where: {
+      ...(companyId ? { companyId } : {}),
+      followUpOfId: null,
+      followUpResolvedAt: null,
+      followUpAfterDays: { not: null },
+      followUpSubject: { not: null },
+      followUpMessage: { not: null },
+      status: "SENT",
+      sentAt: { not: null },
+    },
+    orderBy: { sentAt: "asc" },
+    take: 40,
+    select: {
+      id: true,
+      sentAt: true,
+      followUpAfterDays: true,
+    },
+  });
+
+  const dueIds = parents
+    .filter((parent) => {
+      if (!parent.sentAt || parent.followUpAfterDays == null) return false;
+      const due = new Date(parent.sentAt);
+      due.setDate(due.getDate() + parent.followUpAfterDays);
+      return due <= now;
+    })
+    .slice(0, FOLLOW_UP_ISSUE_LIMIT)
+    .map((parent) => parent.id);
+
+  const created: string[] = [];
+  for (const id of dueIds) {
+    const followUpId = await issueRetentionFollowUp(id);
+    if (followUpId) created.push(followUpId);
+  }
+  return created;
+}
+
+async function issueRetentionFollowUp(parentId: string): Promise<string | null> {
+  const parent = await prisma.retentionCampaign.findUnique({
+    where: { id: parentId },
+    include: { company: { select: { plan: true } } },
+  });
+  if (
+    !parent ||
+    parent.followUpOfId ||
+    parent.followUpResolvedAt ||
+    parent.status !== "SENT" ||
+    !parent.sentAt ||
+    parent.followUpAfterDays == null ||
+    !parent.followUpSubject ||
+    !parent.followUpMessage
+  ) {
+    return null;
+  }
+  if (!isProPlan(parent.company.plan) || !isEmailConfigured()) return null;
+
+  const since = parent.sentAt;
+  const sentRows = await prisma.retentionCampaignSend.findMany({
+    where: { campaignId: parent.id, status: "SENT" },
+    select: { clientId: true, email: true },
+  });
+  if (sentRows.length === 0) {
+    await prisma.retentionCampaign.updateMany({
+      where: { id: parent.id, followUpResolvedAt: null },
+      data: { followUpResolvedAt: new Date() },
+    });
+    return null;
+  }
+
+  const emailByClient = new Map(sentRows.map((row) => [row.clientId, row.email]));
+  const clients = await prisma.client.findMany({
+    where: {
+      id: { in: [...emailByClient.keys()] },
+      companyId: parent.companyId,
+      archivedAt: null,
+      marketingOptIn: true,
+      invoices: {
+        none: {
+          OR: [
+            { createdAt: { gte: since } },
+            { issueDate: { gte: since } },
+            { sentAt: { gte: since } },
+            { paidAt: { gte: since } },
+          ],
+        },
+      },
+    },
+    select: { id: true, email: true },
+  });
+
+  const audience = clients.flatMap((client) => {
+    const email = client.email?.trim() || emailByClient.get(client.id)?.trim();
+    if (!email) return [];
+    return [{ id: client.id, email }];
+  });
+
+  return prisma.$transaction(async (tx) => {
+    const claimed = await tx.retentionCampaign.updateMany({
+      where: { id: parent.id, followUpResolvedAt: null },
+      data: { followUpResolvedAt: new Date() },
+    });
+    if (claimed.count !== 1) return null;
+    if (audience.length === 0) return null;
+
+    const followUp = await tx.retentionCampaign.create({
+      data: {
+        companyId: parent.companyId,
+        memberId: parent.memberId,
+        subject: parent.followUpSubject!,
+        message: parent.followUpMessage!,
+        segment: parent.segment,
+        status: "SENDING",
+        recipientCount: audience.length,
+        followUpOfId: parent.id,
+        sends: {
+          create: audience.map((client) => ({
+            clientId: client.id,
+            email: client.email,
+            status: "QUEUED" as const,
+          })),
+        },
+      },
+      select: { id: true },
+    });
+    return followUp.id;
+  }, { maxWait: 10_000, timeout: 20_000 });
 }
 
 export type RetentionBatchResult = {

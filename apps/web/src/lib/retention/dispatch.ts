@@ -1,5 +1,6 @@
 import { after } from "next/server";
 import {
+  issueDueRetentionFollowUps,
   listSendingRetentionCampaignIds,
   processRetentionBatch,
 } from "@/lib/retention/service";
@@ -49,6 +50,13 @@ export function scheduleRetentionBatch(campaignId: string, origin?: string) {
 /** Restart sends that are still queued. Used when the page opens and by the daily cron. */
 export async function resumeRetentionSends(origin?: string) {
   const ids = await listSendingRetentionCampaignIds();
+  for (const id of ids) scheduleRetentionBatch(id, origin);
+  return ids.length;
+}
+
+/** Start follow-ups that are due. Safe to run from the daily cron and when Retention opens. */
+export async function runDueRetentionFollowUps(origin?: string, companyId?: string) {
+  const ids = await issueDueRetentionFollowUps(companyId);
   for (const id of ids) scheduleRetentionBatch(id, origin);
   return ids.length;
 }

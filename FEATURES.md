@@ -164,15 +164,16 @@ Retention follow-ups — not a Mailchimp clone. One-off personalized emails to s
 | Send | One-off blast to segment (Pro; max 200). Queued after the request returns, in batches of 8, so a long list is not cut off by a timeout |
 | Log | Campaign totals, plus each recipient’s status and error |
 | Unsubscribe | Signed public link `/unsubscribe/[token]` |
+| Follow-up | Optional one note, 7/14/30/60 days later, only if that person has no new invoice activity and is still opted in |
 
 #### Out of scope (later)
 
-Automations / drip sequences, A/B tests, open/click analytics suite, SMS, arbitrary audience builders, QR lead capture → marketing list.
+Multi-step drips, A/B tests, open/click analytics suite, SMS, arbitrary audience builders, QR lead capture → marketing list.
 
 | Piece | Location |
 |-------|----------|
 | Schema | `Client.marketingOptIn` / opt-in timestamps; `RetentionCampaign`; `RetentionCampaignSend` |
-| Lib | `lib/retention/segments.ts`, `service.ts`, `unsubscribe.ts` |
+| Lib | `lib/retention/segments.ts`, `service.ts`, `dispatch.ts`, `unsubscribe.ts` |
 | API | `GET /api/retention/segments`, `GET/POST /api/retention/campaigns`, `POST /api/public/unsubscribe` |
 | UI | `/retention` (Workspace nav); marketing opt-in on client form; `/unsubscribe/[token]` |
 | Email | `sendRetentionEmail` + List-Unsubscribe header + footer link |

@@ -18,9 +18,17 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -32,8 +40,8 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { throwIfApiError, toastApiError } from "@/lib/billing/plan-api-error";
 import type { RetentionSegment } from "@easy-invoice/db";
-import type { SerializedRetentionCampaign } from "@/lib/retention/service";
-import { formatDateTime } from "@/lib/invoices";
+import { RETENTION_FOLLOW_UP_DAYS, type SerializedRetentionCampaign } from "@/lib/retention/service";
+import { formatDate, formatDateTime } from "@/lib/invoices";
 import { cn } from "@/lib/utils";
 
 const SEND_STATUS_LABEL: Record<SerializedRetentionCampaign["sends"][number]["status"], string> = {
@@ -100,6 +108,12 @@ export function RetentionPageContent({
   const [message, setMessage] = useState(
     "Hi {{name}},\n\nIt's been a while since we worked together. Reply if you need anything from {{company}}.",
   );
+  const [followUpEnabled, setFollowUpEnabled] = useState(false);
+  const [followUpDays, setFollowUpDays] = useState<(typeof RETENTION_FOLLOW_UP_DAYS)[number]>(14);
+  const [followUpSubject, setFollowUpSubject] = useState(`Following up from ${companyName}`);
+  const [followUpMessage, setFollowUpMessage] = useState(
+    "Hi {{name}},\n\nJust checking in again from {{company}}. Reply if you need anything.",
+  );
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [campaigns, setCampaigns] = useState(initialCampaigns);
@@ -108,8 +122,12 @@ export function RetentionPageContent({
   const [recipientError, setRecipientError] = useState<string | null>(null);
   const finishedToast = useRef(new Set<string>());
   const sendingKey = campaigns
-    .filter((campaign) => campaign.status === "SENDING")
-    .map((campaign) => campaign.id)
+    .flatMap((campaign) => {
+      const keys: string[] = [];
+      if (campaign.status === "SENDING") keys.push(`${campaign.id}:send`);
+      if (campaign.followUp?.status === "SENDING") keys.push(`${campaign.id}:followUp`);
+      return keys;
+    })
     .join(",");
 
   useEffect(() => {
@@ -117,7 +135,8 @@ export function RetentionPageContent({
     let cancelled = false;
 
     async function refresh() {
-      const ids = sendingKey.split(",");
+      const watched = new Set(sendingKey.split(",").filter(Boolean));
+      const ids = [...new Set([...watched].map((key) => key.split(":")[0]).filter(Boolean))];
       const updates = await Promise.all(
         ids.map(async (id) => {
           try {
@@ -137,17 +156,39 @@ export function RetentionPageContent({
       );
 
       for (const updated of updates) {
-        if (!updated || updated.status === "SENDING") continue;
-        if (finishedToast.current.has(updated.id)) continue;
-        finishedToast.current.add(updated.id);
-        const delivered =
-          updated.sentCount > 0
-            ? `${updated.sentCount} delivered${updated.failedCount ? `, ${updated.failedCount} failed` : ""}.`
-            : "No messages were delivered.";
-        if (updated.status === "FAILED") {
-          toast.error("Outreach failed", { description: delivered });
-        } else {
-          toast.success("Outreach sent", { description: delivered });
+        if (!updated) continue;
+        if (watched.has(`${updated.id}:send`) && updated.status !== "SENDING") {
+          const key = `${updated.id}:send`;
+          if (!finishedToast.current.has(key)) {
+            finishedToast.current.add(key);
+            const delivered =
+              updated.sentCount > 0
+                ? `${updated.sentCount} delivered${updated.failedCount ? `, ${updated.failedCount} failed` : ""}.`
+                : "No messages were delivered.";
+            if (updated.status === "FAILED") toast.error("Outreach failed", { description: delivered });
+            else toast.success("Outreach sent", { description: delivered });
+          }
+        }
+        if (
+          watched.has(`${updated.id}:followUp`) &&
+          updated.followUp &&
+          updated.followUp.status !== "SENDING"
+        ) {
+          const key = `${updated.id}:followUp`;
+          if (!finishedToast.current.has(key)) {
+            finishedToast.current.add(key);
+            const sent = updated.followUp.sentCount;
+            const failed = updated.followUp.failedCount;
+            const delivered =
+              sent > 0
+                ? `${sent} delivered${failed ? `, ${failed} failed` : ""}.`
+                : "No follow-up messages were delivered.";
+            if (updated.followUp.status === "FAILED") {
+              toast.error("Follow-up failed", { description: delivered });
+            } else {
+              toast.success("Follow-up sent", { description: delivered });
+            }
+          }
         }
       }
     }
@@ -173,14 +214,19 @@ export function RetentionPageContent({
         ? "No one in this segment has an email and marketing opt-in."
         : overCap
           ? `This segment has ${audienceCount} people. Each send is limited to ${maxRecipients}.`
-          : null;
+          : followUpEnabled &&
+              (followUpSubject.trim().length === 0 || followUpMessage.trim().length === 0)
+            ? "Write a subject and message for the follow-up."
+            : null;
   const canSend =
     canWrite &&
     isPro &&
     !overCap &&
     audienceCount > 0 &&
     subject.trim().length > 0 &&
-    message.trim().length > 0;
+    message.trim().length > 0 &&
+    (!followUpEnabled ||
+      (followUpSubject.trim().length > 0 && followUpMessage.trim().length > 0));
 
   async function toggleRecipients(campaign: SerializedRetentionCampaign) {
     if (openCampaignId === campaign.id) {
@@ -217,6 +263,13 @@ export function RetentionPageContent({
           segment,
           subject: subject.trim(),
           message: message.trim(),
+          ...(followUpEnabled
+            ? {
+                followUpAfterDays: followUpDays,
+                followUpSubject: followUpSubject.trim(),
+                followUpMessage: followUpMessage.trim(),
+              }
+            : {}),
         }),
       });
       const data = await response.json();
@@ -294,6 +347,81 @@ export function RetentionPageContent({
                 maxLength={4000}
                 disabled={!canWrite}
               />
+            </div>
+
+            <div className="space-y-3 rounded-lg border border-border px-3 py-3">
+              <div className="flex items-start gap-3">
+                <Checkbox
+                  id="retention-follow-up"
+                  checked={followUpEnabled}
+                  onCheckedChange={(checked) => setFollowUpEnabled(checked === true)}
+                  disabled={!canWrite}
+                  className="mt-0.5"
+                />
+                <div className="space-y-1">
+                  <Label htmlFor="retention-follow-up">Send one follow-up</Label>
+                  <p className="text-xs text-muted-foreground">
+                    One more note if they still have no new invoice. People who opt out are skipped.
+                  </p>
+                </div>
+              </div>
+              {followUpEnabled ? (
+                <div className="space-y-3 pl-7">
+                  <div className="space-y-2">
+                    <Label>Wait</Label>
+                    <Select
+                      value={String(followUpDays)}
+                      onValueChange={(value) => {
+                        const days = Number(value);
+                        if (
+                          days === 7 ||
+                          days === 14 ||
+                          days === 30 ||
+                          days === 60
+                        ) {
+                          setFollowUpDays(days);
+                        }
+                      }}
+                      items={RETENTION_FOLLOW_UP_DAYS.map((days) => ({
+                        value: String(days),
+                        label: `${days} days`,
+                      }))}
+                    >
+                      <SelectTrigger className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {RETENTION_FOLLOW_UP_DAYS.map((days) => (
+                          <SelectItem key={days} value={String(days)}>
+                            {days} days
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="retention-follow-up-subject">Follow-up subject</Label>
+                    <Input
+                      id="retention-follow-up-subject"
+                      value={followUpSubject}
+                      onChange={(e) => setFollowUpSubject(e.target.value)}
+                      maxLength={200}
+                      disabled={!canWrite}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="retention-follow-up-message">Follow-up message</Label>
+                    <Textarea
+                      id="retention-follow-up-message"
+                      value={followUpMessage}
+                      onChange={(e) => setFollowUpMessage(e.target.value)}
+                      rows={5}
+                      maxLength={4000}
+                      disabled={!canWrite}
+                    />
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
@@ -410,8 +538,9 @@ export function RetentionPageContent({
                         <TableCell>
                           {segments.find((s) => s.id === campaign.segment)?.label ?? campaign.segment}
                         </TableCell>
-                        <TableCell className="max-w-[16rem] truncate font-medium" title={campaign.subject}>
-                          {campaign.subject}
+                        <TableCell className="max-w-[16rem] font-medium" title={campaign.subject}>
+                          <p className="truncate">{campaign.subject}</p>
+                          <FollowUpNote campaign={campaign} />
                         </TableCell>
                         <TableCell className="text-right">{campaign.sentCount}</TableCell>
                         <TableCell className="text-right">{campaign.failedCount}</TableCell>
@@ -449,6 +578,9 @@ export function RetentionPageContent({
               This emails {audienceCount}{" "}
               {audienceCount === 1 ? "client" : "clients"} in {selected?.label ?? "this segment"}.
               Each person can unsubscribe. Invoice and payment emails are separate.
+              {followUpEnabled
+                ? ` One follow-up goes out ${followUpDays} days later if they have no new invoice.`
+                : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -461,6 +593,27 @@ export function RetentionPageContent({
       </AlertDialog>
     </div>
   );
+}
+
+function FollowUpNote({ campaign }: { campaign: SerializedRetentionCampaign }) {
+  if (campaign.followUpAfterDays == null) return null;
+
+  let text = `Follow-up ${campaign.followUpAfterDays} days after this send, if there is no new invoice.`;
+  if (campaign.followUp) {
+    if (campaign.followUp.status === "SENDING") text = "Follow-up sending";
+    else if (campaign.followUp.sentCount > 0 && campaign.followUp.failedCount > 0) {
+      text = `Follow-up partial · ${campaign.followUp.sentCount} sent`;
+    } else if (campaign.followUp.status === "FAILED") text = "Follow-up failed";
+    else text = `Follow-up sent to ${campaign.followUp.sentCount}`;
+  } else if (campaign.followUpResolvedAt) {
+    text = "No follow-up needed";
+  } else if (campaign.sentAt) {
+    const due = new Date(campaign.sentAt);
+    due.setDate(due.getDate() + campaign.followUpAfterDays);
+    text = `Follow-up ${formatDate(due)} if there is no new invoice`;
+  }
+
+  return <p className="truncate text-xs font-normal text-muted-foreground">{text}</p>;
 }
 
 function RecipientLog({
