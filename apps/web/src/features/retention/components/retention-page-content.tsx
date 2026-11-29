@@ -179,14 +179,18 @@ export function RetentionPageContent({
             finishedToast.current.add(key);
             const sent = updated.followUp.sentCount;
             const failed = updated.followUp.failedCount;
-            const delivered =
-              sent > 0
-                ? `${sent} delivered${failed ? `, ${failed} failed` : ""}.`
-                : "No follow-up messages were delivered.";
-            if (updated.followUp.status === "FAILED") {
-              toast.error("Follow-up failed", { description: delivered });
+            if (sent === 0 && failed === 0) {
+              toast.success("No follow-up needed", {
+                description: "Everyone had a newer invoice, opted out, or was archived.",
+              });
+            } else if (failed > 0 && sent === 0) {
+              toast.error("Follow-up failed", {
+                description: `${failed} failed.`,
+              });
             } else {
-              toast.success("Follow-up sent", { description: delivered });
+              toast.success("Follow-up sent", {
+                description: `${sent} delivered${failed ? `, ${failed} failed` : ""}.`,
+              });
             }
           }
         }
@@ -553,11 +557,25 @@ export function RetentionPageContent({
                       {open ? (
                         <TableRow>
                           <TableCell colSpan={7} className="bg-muted/30">
-                            <RecipientLog
-                              loading={loading && !campaign.recipientsLoaded}
-                              error={campaign.recipientsLoaded ? null : recipientError}
-                              sends={campaign.sends}
-                            />
+                            <div className="space-y-3">
+                              <RecipientLog
+                                loading={loading && !campaign.recipientsLoaded}
+                                error={campaign.recipientsLoaded ? null : recipientError}
+                                sends={campaign.sends}
+                              />
+                              {campaign.followUp?.sends ? (
+                                <div className="space-y-2">
+                                  <p className="px-2 text-xs font-medium text-muted-foreground">
+                                    Follow-up
+                                  </p>
+                                  <RecipientLog
+                                    loading={false}
+                                    error={null}
+                                    sends={campaign.followUp.sends}
+                                  />
+                                </div>
+                              ) : null}
+                            </div>
                           </TableCell>
                         </TableRow>
                       ) : null}
@@ -599,18 +617,26 @@ function FollowUpNote({ campaign }: { campaign: SerializedRetentionCampaign }) {
   if (campaign.followUpAfterDays == null) return null;
 
   let text = `Follow-up ${campaign.followUpAfterDays} days after this send, if there is no new invoice.`;
-  if (campaign.followUp) {
-    if (campaign.followUp.status === "SENDING") text = "Follow-up sending";
-    else if (campaign.followUp.sentCount > 0 && campaign.followUp.failedCount > 0) {
-      text = `Follow-up partial · ${campaign.followUp.sentCount} sent`;
-    } else if (campaign.followUp.status === "FAILED") text = "Follow-up failed";
-    else text = `Follow-up sent to ${campaign.followUp.sentCount}`;
+  const followUp = campaign.followUp;
+  if (followUp) {
+    if (followUp.status === "SENDING") text = "Follow-up sending";
+    else if (followUp.sentCount > 0 && followUp.failedCount > 0) {
+      text = `Follow-up partial · ${followUp.sentCount} sent, ${followUp.failedCount} failed`;
+    } else if (followUp.failedCount > 0) text = "Follow-up failed";
+    else if (followUp.sentCount > 0) text = `Follow-up sent to ${followUp.sentCount}`;
+    else text = "No follow-up needed";
+  } else if (campaign.status === "FAILED") {
+    text = "Follow-up did not send because the first note failed.";
   } else if (campaign.followUpResolvedAt) {
     text = "No follow-up needed";
-  } else if (campaign.sentAt) {
-    const due = new Date(campaign.sentAt);
-    due.setDate(due.getDate() + campaign.followUpAfterDays);
-    text = `Follow-up ${formatDate(due)} if there is no new invoice`;
+  } else if (campaign.sentAt && campaign.status === "SENT") {
+    const due = new Date(
+      new Date(campaign.sentAt).getTime() + campaign.followUpAfterDays * 24 * 60 * 60 * 1000,
+    );
+    text =
+      due.getTime() <= Date.now()
+        ? "Follow-up pending"
+        : `Follow-up ${formatDate(due)} if there is no new invoice`;
   }
 
   return <p className="truncate text-xs font-normal text-muted-foreground">{text}</p>;
@@ -653,7 +679,16 @@ function RecipientLog({
               {send.client.name}
             </Link>
             <p className="truncate text-xs text-muted-foreground">{send.email}</p>
-            {send.error ? <p className="mt-1 text-xs text-destructive">{send.error}</p> : null}
+            {send.error ? (
+              <p
+                className={cn(
+                  "mt-1 text-xs",
+                  send.status === "FAILED" ? "text-destructive" : "text-muted-foreground",
+                )}
+              >
+                {send.error}
+              </p>
+            ) : null}
           </div>
           <div className="flex shrink-0 flex-col items-end gap-1">
             <Badge variant={sendStatusVariant(send.status)}>{SEND_STATUS_LABEL[send.status]}</Badge>

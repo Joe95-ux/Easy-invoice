@@ -1,7 +1,8 @@
-import type {
-  RetentionCampaignStatus,
-  RetentionSegment,
-  RetentionSendStatus,
+import {
+  Prisma,
+  type RetentionCampaignStatus,
+  type RetentionSegment,
+  type RetentionSendStatus,
 } from "@easy-invoice/db";
 import { prisma } from "@/lib/db";
 import { getAppOrigin } from "@/lib/app-url";
@@ -44,6 +45,8 @@ type RetentionFollowUpSummary = {
   sentCount: number;
   failedCount: number;
   recipientCount: number;
+  /** Present on the detail read, so a failed follow-up can be inspected. */
+  sends?: RetentionSendRecord[];
 };
 
 type RetentionSendRecord = {
@@ -92,13 +95,24 @@ export function personalizeRetentionMessage(
     .replaceAll("{{company}}", vars.company);
 }
 
-export function serializeRetentionCampaign(campaign: RetentionCampaignRecord) {
-  const sends = [...(campaign.sends ?? [])].sort((a, b) => {
-    const rank = SEND_STATUS_RANK[a.status] - SEND_STATUS_RANK[b.status];
-    if (rank !== 0) return rank;
-    return b.sentAt.getTime() - a.sentAt.getTime();
-  });
+function serializeRetentionSends(sends: RetentionSendRecord[]) {
+  return [...sends]
+    .sort((a, b) => {
+      const rank = SEND_STATUS_RANK[a.status] - SEND_STATUS_RANK[b.status];
+      if (rank !== 0) return rank;
+      return b.sentAt.getTime() - a.sentAt.getTime();
+    })
+    .map((send) => ({
+      id: send.id,
+      email: send.email,
+      status: send.status,
+      error: send.error,
+      sentAt: send.sentAt.toISOString(),
+      client: { id: send.client.id, name: send.client.name },
+    }));
+}
 
+export function serializeRetentionCampaign(campaign: RetentionCampaignRecord) {
   return {
     id: campaign.id,
     name: campaign.name,
@@ -122,6 +136,9 @@ export function serializeRetentionCampaign(campaign: RetentionCampaignRecord) {
           sentCount: campaign.followUp.sentCount,
           failedCount: campaign.followUp.failedCount,
           recipientCount: campaign.followUp.recipientCount,
+          ...(campaign.followUp.sends
+            ? { sends: serializeRetentionSends(campaign.followUp.sends) }
+            : {}),
         }
       : null,
     createdAt: campaign.createdAt.toISOString(),
@@ -129,14 +146,7 @@ export function serializeRetentionCampaign(campaign: RetentionCampaignRecord) {
       ? { id: campaign.member.id, name: campaign.member.name, email: campaign.member.email }
       : null,
     recipientsLoaded: campaign.sends != null,
-    sends: sends.map((send) => ({
-      id: send.id,
-      email: send.email,
-      status: send.status,
-      error: send.error,
-      sentAt: send.sentAt.toISOString(),
-      client: { id: send.client.id, name: send.client.name },
-    })),
+    sends: serializeRetentionSends(campaign.sends ?? []),
   };
 }
 
@@ -159,7 +169,14 @@ export async function getRetentionCampaign(companyId: string, campaignId: string
     where: { id: campaignId, companyId },
     include: {
       member: { select: campaignMemberSelect },
-      followUp: { select: followUpSummarySelect },
+      followUp: {
+        select: {
+          ...followUpSummarySelect,
+          sends: {
+            include: { client: { select: { id: true, name: true } } },
+          },
+        },
+      },
       sends: {
         include: { client: { select: { id: true, name: true } } },
       },
@@ -236,42 +253,49 @@ export async function sendRetentionCampaign(input: {
 
 const FOLLOW_UP_ISSUE_LIMIT = 10;
 
-/** Create the one follow-up for sends that are due and still have quiet clients. */
-export async function issueDueRetentionFollowUps(companyId?: string): Promise<string[]> {
-  const now = new Date();
-  const parents = await prisma.retentionCampaign.findMany({
-    where: {
-      ...(companyId ? { companyId } : {}),
-      followUpOfId: null,
-      followUpResolvedAt: null,
-      followUpAfterDays: { not: null },
-      followUpSubject: { not: null },
-      followUpMessage: { not: null },
-      status: "SENT",
-      sentAt: { not: null },
-    },
-    orderBy: { sentAt: "asc" },
-    take: 40,
-    select: {
-      id: true,
-      sentAt: true,
-      followUpAfterDays: true,
-    },
-  });
+function invoiceActivitySince(since: Date) {
+  return {
+    OR: [
+      { createdAt: { gte: since } },
+      { issueDate: { gte: since } },
+      { sentAt: { gte: since } },
+      { paidAt: { gte: since } },
+    ],
+  };
+}
 
-  const dueIds = parents
-    .filter((parent) => {
-      if (!parent.sentAt || parent.followUpAfterDays == null) return false;
-      const due = new Date(parent.sentAt);
-      due.setDate(due.getDate() + parent.followUpAfterDays);
-      return due <= now;
-    })
-    .slice(0, FOLLOW_UP_ISSUE_LIMIT)
-    .map((parent) => parent.id);
+/**
+ * Create the one follow-up for sends whose wait has elapsed.
+ * Only due rows are selected, so a 60-day wait cannot block a 7-day one.
+ * Free plans stay unresolved and are retried after an upgrade.
+ */
+export async function issueDueRetentionFollowUps(companyId?: string): Promise<string[]> {
+  if (!isEmailConfigured()) return [];
+
+  const companyFilter = companyId
+    ? Prisma.sql`AND c."companyId" = ${companyId}`
+    : Prisma.empty;
+  const due = await prisma.$queryRaw<Array<{ id: string }>>`
+    SELECT c.id
+    FROM "RetentionCampaign" c
+    INNER JOIN "Company" co ON co.id = c."companyId"
+    WHERE c."followUpOfId" IS NULL
+      AND c."followUpResolvedAt" IS NULL
+      AND c."followUpAfterDays" IS NOT NULL
+      AND c."followUpSubject" IS NOT NULL
+      AND c."followUpMessage" IS NOT NULL
+      AND c.status::text = 'SENT'
+      AND c."sentAt" IS NOT NULL
+      AND c."sentAt" + (c."followUpAfterDays" * INTERVAL '1 day') <= NOW()
+      AND co.plan::text <> 'FREE'
+      ${companyFilter}
+    ORDER BY c."sentAt" ASC
+    LIMIT ${Prisma.raw(String(FOLLOW_UP_ISSUE_LIMIT))}
+  `;
 
   const created: string[] = [];
-  for (const id of dueIds) {
-    const followUpId = await issueRetentionFollowUp(id);
+  for (const row of due) {
+    const followUpId = await issueRetentionFollowUp(row.id);
     if (followUpId) created.push(followUpId);
   }
   return created;
@@ -316,16 +340,7 @@ async function issueRetentionFollowUp(parentId: string): Promise<string | null> 
       companyId: parent.companyId,
       archivedAt: null,
       marketingOptIn: true,
-      invoices: {
-        none: {
-          OR: [
-            { createdAt: { gte: since } },
-            { issueDate: { gte: since } },
-            { sentAt: { gte: since } },
-            { paidAt: { gte: since } },
-          ],
-        },
-      },
+      invoices: { none: invoiceActivitySince(since) },
     },
     select: { id: true, email: true },
   });
@@ -424,7 +439,10 @@ export async function processRetentionBatch(
 
         const campaign = await tx.retentionCampaign.findUnique({
           where: { id: campaignId },
-          include: { company: { select: { id: true, name: true, email: true } } },
+          include: {
+            company: { select: { id: true, name: true, email: true } },
+            followUpOf: { select: { sentAt: true } },
+          },
         });
         if (!campaign || campaign.status !== "SENDING") {
           return { done: true, busy: false, processed: 0 };
@@ -434,7 +452,9 @@ export async function processRetentionBatch(
           where: { campaignId, status: "QUEUED" },
           orderBy: { id: "asc" },
           take: RETENTION_SEND_BATCH,
-          include: { client: { select: { id: true, name: true, marketingOptIn: true } } },
+          include: {
+            client: { select: { id: true, name: true, marketingOptIn: true, archivedAt: true } },
+          },
         });
 
         if (queued.length === 0) {
@@ -449,6 +469,29 @@ export async function processRetentionBatch(
               data: { status: "SKIPPED", error: null },
             });
             continue;
+          }
+
+          if (campaign.followUpOf) {
+            let skipReason: string | null = null;
+            if (row.client.archivedAt) {
+              skipReason = "Client is archived";
+            } else if (campaign.followUpOf.sentAt) {
+              const activity = await tx.invoice.count({
+                where: {
+                  companyId: campaign.companyId,
+                  clientId: row.clientId,
+                  ...invoiceActivitySince(campaign.followUpOf.sentAt),
+                },
+              });
+              if (activity > 0) skipReason = "Has a newer invoice";
+            }
+            if (skipReason) {
+              await tx.retentionCampaignSend.update({
+                where: { id: row.id },
+                data: { status: "SKIPPED", error: skipReason },
+              });
+              continue;
+            }
           }
 
           const token = retentionUnsubscribeToken(row.clientId, campaign.companyId);
