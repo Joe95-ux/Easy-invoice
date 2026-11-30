@@ -40,7 +40,11 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { throwIfApiError, toastApiError } from "@/lib/billing/plan-api-error";
 import type { RetentionSegment } from "@easy-invoice/db";
-import { RETENTION_FOLLOW_UP_DAYS, type SerializedRetentionCampaign } from "@/lib/retention/service";
+import {
+  isRetentionFollowUpPending,
+  RETENTION_FOLLOW_UP_DAYS,
+} from "@/lib/retention/follow-up";
+import type { SerializedRetentionCampaign } from "@/lib/retention/service";
 import { formatDate, formatDateTime } from "@/lib/invoices";
 import { cn } from "@/lib/utils";
 
@@ -120,6 +124,8 @@ export function RetentionPageContent({
   const [openCampaignId, setOpenCampaignId] = useState<string | null>(null);
   const [loadingCampaignId, setLoadingCampaignId] = useState<string | null>(null);
   const [recipientError, setRecipientError] = useState<string | null>(null);
+  const [cancelFollowUpId, setCancelFollowUpId] = useState<string | null>(null);
+  const [cancellingFollowUp, setCancellingFollowUp] = useState(false);
   const finishedToast = useRef(new Set<string>());
   const sendingKey = campaigns
     .flatMap((campaign) => {
@@ -253,6 +259,28 @@ export function RetentionPageContent({
       setRecipientError(error instanceof Error ? error.message : "Could not load recipients");
     } finally {
       setLoadingCampaignId(null);
+    }
+  }
+
+  async function handleCancelFollowUp() {
+    if (!cancelFollowUpId) return;
+    setCancellingFollowUp(true);
+    try {
+      const response = await fetch(`/api/retention/campaigns/${cancelFollowUpId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cancelFollowUp: true }),
+      });
+      const data = await response.json();
+      throwIfApiError(response, data, "Could not cancel follow-up");
+      const updated = data.campaign as SerializedRetentionCampaign;
+      setCampaigns((prev) => prev.map((row) => (row.id === updated.id ? updated : row)));
+      setCancelFollowUpId(null);
+      toast.success("Follow-up cancelled");
+    } catch (error) {
+      toastApiError(error, "Could not cancel follow-up");
+    } finally {
+      setCancellingFollowUp(false);
     }
   }
 
@@ -503,12 +531,16 @@ export function RetentionPageContent({
                   <TableHead className="text-right">Sent</TableHead>
                   <TableHead className="text-right">Failed</TableHead>
                   <TableHead>Status</TableHead>
+                  <TableHead className="w-28 text-right">
+                    <span className="sr-only">Actions</span>
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {campaigns.map((campaign) => {
                   const open = openCampaignId === campaign.id;
                   const loading = loadingCampaignId === campaign.id;
+                  const canCancelFollowUp = canWrite && isRetentionFollowUpPending(campaign);
                   return (
                     <Fragment key={campaign.id}>
                       <TableRow
@@ -553,10 +585,26 @@ export function RetentionPageContent({
                             {campaignStatusLabel(campaign)}
                           </Badge>
                         </TableCell>
+                        <TableCell className="text-right">
+                          {canCancelFollowUp ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="text-muted-foreground hover:text-destructive"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setCancelFollowUpId(campaign.id);
+                              }}
+                            >
+                              Cancel follow-up
+                            </Button>
+                          ) : null}
+                        </TableCell>
                       </TableRow>
                       {open ? (
                         <TableRow>
-                          <TableCell colSpan={7} className="bg-muted/30">
+                          <TableCell colSpan={8} className="bg-muted/30">
                             <div className="space-y-3">
                               <RecipientLog
                                 loading={loading && !campaign.recipientsLoaded}
@@ -609,6 +657,32 @@ export function RetentionPageContent({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <AlertDialog
+        open={cancelFollowUpId !== null}
+        onOpenChange={(open) => {
+          if (!open && !cancellingFollowUp) setCancelFollowUpId(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Cancel scheduled follow-up?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The first note stays sent. The later follow-up will not go out. You can&apos;t undo
+              this for this send.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={cancellingFollowUp}>Keep follow-up</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={cancellingFollowUp}
+              onClick={() => void handleCancelFollowUp()}
+            >
+              {cancellingFollowUp ? "Cancelling…" : "Cancel follow-up"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -627,6 +701,8 @@ function FollowUpNote({ campaign }: { campaign: SerializedRetentionCampaign }) {
     else text = "No follow-up needed";
   } else if (campaign.status === "FAILED") {
     text = "Follow-up did not send because the first note failed.";
+  } else if (campaign.followUpCancelledAt) {
+    text = "Follow-up cancelled";
   } else if (campaign.followUpResolvedAt) {
     text = "No follow-up needed";
   } else if (campaign.sentAt && campaign.status === "SENT") {

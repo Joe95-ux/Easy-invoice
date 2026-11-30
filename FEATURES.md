@@ -164,7 +164,7 @@ Retention follow-ups — not a Mailchimp clone. One-off personalized emails to s
 | Send | One-off blast to segment (Pro; max 200). Queued after the request returns, in batches of 8, so a long list is not cut off by a timeout |
 | Log | Campaign totals, plus each recipient’s status and error |
 | Unsubscribe | Signed public link `/unsubscribe/[token]` |
-| Follow-up | Optional one note, 7/14/30/60 days later, only if that person has no new invoice activity and is still opted in |
+| Follow-up | Optional one note, 7/14/30/60 days later, only if that person has no new invoice activity and is still opted in; cancellable from send history before it issues |
 
 #### Out of scope (later)
 

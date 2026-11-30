@@ -27,7 +27,7 @@ const SEND_STATUS_RANK: Record<RetentionSendStatus, number> = {
 /** Emails per background batch. Kept small so one invocation stays inside a function timeout. */
 export const RETENTION_SEND_BATCH = 8;
 
-export const RETENTION_FOLLOW_UP_DAYS = [7, 14, 30, 60] as const;
+export { RETENTION_FOLLOW_UP_DAYS } from "@/lib/retention/follow-up";
 
 const followUpSummarySelect = {
   id: true,
@@ -73,6 +73,7 @@ type RetentionCampaignRecord = {
   followUpSubject: string | null;
   followUpMessage: string | null;
   followUpResolvedAt: Date | null;
+  followUpCancelledAt: Date | null;
   createdAt: Date;
   member: { id: string; name: string | null; email: string } | null;
   followUp?: RetentionFollowUpSummary | null;
@@ -128,6 +129,7 @@ export function serializeRetentionCampaign(campaign: RetentionCampaignRecord) {
     followUpSubject: campaign.followUpSubject,
     followUpMessage: campaign.followUpMessage,
     followUpResolvedAt: campaign.followUpResolvedAt?.toISOString() ?? null,
+    followUpCancelledAt: campaign.followUpCancelledAt?.toISOString() ?? null,
     followUp: campaign.followUp
       ? {
           id: campaign.followUp.id,
@@ -572,6 +574,55 @@ export async function listSendingRetentionCampaignIds(): Promise<string[]> {
     take: 20,
   });
   return rows.map((row) => row.id);
+}
+
+/**
+ * Cancel a scheduled follow-up before cron issues it.
+ * Returns null if the campaign is missing; throws if it cannot be cancelled.
+ */
+export async function cancelRetentionFollowUp(companyId: string, campaignId: string) {
+  const campaign = await prisma.retentionCampaign.findFirst({
+    where: { id: campaignId, companyId, followUpOfId: null },
+    include: {
+      member: { select: campaignMemberSelect },
+      followUp: { select: followUpSummarySelect },
+    },
+  });
+  if (!campaign) return null;
+
+  if (
+    campaign.status !== "SENT" ||
+    campaign.followUpAfterDays == null ||
+    campaign.followUpResolvedAt ||
+    campaign.followUp
+  ) {
+    throw new Error(
+      campaign.followUp
+        ? "This follow-up already sent and cannot be cancelled"
+        : campaign.followUpResolvedAt
+          ? "This follow-up is already closed"
+          : "No scheduled follow-up to cancel",
+    );
+  }
+
+  const now = new Date();
+  const updated = await prisma.retentionCampaign.updateMany({
+    where: {
+      id: campaignId,
+      companyId,
+      followUpResolvedAt: null,
+      followUp: { is: null },
+    },
+    data: {
+      followUpResolvedAt: now,
+      followUpCancelledAt: now,
+    },
+  });
+  if (updated.count !== 1) {
+    throw new Error("This follow-up already sent or was cancelled");
+  }
+
+  return getRetentionCampaign(companyId, campaignId);
 }
 
 export async function optOutClientMarketing(clientId: string, companyId: string) {

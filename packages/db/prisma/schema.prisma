@@ -1249,8 +1249,10 @@ model RetentionCampaign {
   followUpAfterDays Int?
   followUpSubject   String?
   followUpMessage   String?
-  /// Set once the follow-up was created, or when nobody still qualified.
+  /// Set once the follow-up was created, cancelled, or when nobody still qualified.
   followUpResolvedAt DateTime?
+  /// Set when the scheduled follow-up was cancelled from the UI (before it issued).
+  followUpCancelledAt DateTime?
   /// Set on the follow-up campaign. One follow-up per original send.
   followUpOfId String? @unique
   createdAt   DateTime                 @default(now())
