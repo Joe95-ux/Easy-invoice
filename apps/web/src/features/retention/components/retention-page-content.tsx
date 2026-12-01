@@ -263,10 +263,11 @@ export function RetentionPageContent({
   }
 
   async function handleCancelFollowUp() {
-    if (!cancelFollowUpId) return;
+    const id = cancelFollowUpId;
+    if (!id) return;
     setCancellingFollowUp(true);
     try {
-      const response = await fetch(`/api/retention/campaigns/${cancelFollowUpId}`, {
+      const response = await fetch(`/api/retention/campaigns/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ cancelFollowUp: true }),
@@ -676,7 +677,10 @@ export function RetentionPageContent({
             <AlertDialogCancel disabled={cancellingFollowUp}>Keep follow-up</AlertDialogCancel>
             <AlertDialogAction
               disabled={cancellingFollowUp}
-              onClick={() => void handleCancelFollowUp()}
+              onClick={(event) => {
+                event.preventDefault();
+                void handleCancelFollowUp();
+              }}
             >
               {cancellingFollowUp ? "Cancelling…" : "Cancel follow-up"}
             </AlertDialogAction>

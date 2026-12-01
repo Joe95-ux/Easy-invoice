@@ -404,17 +404,36 @@ async function finishRetentionCampaign(
   tx: Pick<typeof prisma, "retentionCampaignSend" | "retentionCampaign">,
   campaignId: string,
 ) {
-  const [sentCount, failedCount] = await Promise.all([
+  const [sentCount, failedCount, campaign] = await Promise.all([
     tx.retentionCampaignSend.count({ where: { campaignId, status: "SENT" } }),
     tx.retentionCampaignSend.count({ where: { campaignId, status: "FAILED" } }),
+    tx.retentionCampaign.findUnique({
+      where: { id: campaignId },
+      select: {
+        followUpOfId: true,
+        followUpAfterDays: true,
+        followUpResolvedAt: true,
+      },
+    }),
   ]);
+  // All-SKIPPED (e.g. everyone already invoiced) is success, not failure.
+  const status: RetentionCampaignStatus =
+    sentCount > 0 || failedCount === 0 ? "SENT" : "FAILED";
+  const closeScheduledFollowUp =
+    status === "FAILED" &&
+    campaign != null &&
+    campaign.followUpOfId == null &&
+    campaign.followUpAfterDays != null &&
+    campaign.followUpResolvedAt == null;
+
   await tx.retentionCampaign.update({
     where: { id: campaignId },
     data: {
-      status: sentCount > 0 ? "SENT" : "FAILED",
+      status,
       sentAt: new Date(),
       sentCount,
       failedCount,
+      ...(closeScheduledFollowUp ? { followUpResolvedAt: new Date() } : {}),
     },
   });
 }
@@ -540,15 +559,7 @@ export async function processRetentionBatch(
         ]);
 
         if (remaining === 0) {
-          await tx.retentionCampaign.update({
-            where: { id: campaignId },
-            data: {
-              status: sentCount > 0 ? "SENT" : "FAILED",
-              sentAt: new Date(),
-              sentCount,
-              failedCount,
-            },
-          });
+          await finishRetentionCampaign(tx, campaignId);
           return { done: true, busy: false, processed: queued.length };
         }
 

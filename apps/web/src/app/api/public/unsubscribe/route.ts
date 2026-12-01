@@ -28,6 +28,15 @@ async function readUnsubscribeToken(request: Request): Promise<string | NextResp
   return parsed.data.token;
 }
 
+/** Browser / mail-client GETs of List-Unsubscribe land here; send them to the confirm page. */
+export async function GET(request: Request) {
+  const token = new URL(request.url).searchParams.get("token")?.trim();
+  if (!token || !parseRetentionUnsubscribeToken(token)) {
+    return NextResponse.json({ error: "Invalid or expired unsubscribe link" }, { status: 400 });
+  }
+  return NextResponse.redirect(new URL(`/unsubscribe/${encodeURIComponent(token)}`, request.url));
+}
+
 export async function POST(request: Request) {
   const token = await readUnsubscribeToken(request);
   if (token instanceof NextResponse) return token;
