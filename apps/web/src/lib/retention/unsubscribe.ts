@@ -32,7 +32,9 @@ export function parseRetentionUnsubscribeToken(
 ): { clientId: string; companyId: string } | null {
   try {
     const raw = Buffer.from(token, "base64url").toString("utf8");
-    const [clientId, companyId, sig] = raw.split(".");
+    const parts = raw.split(".");
+    if (parts.length !== 3) return null;
+    const [clientId, companyId, sig] = parts;
     if (!clientId || !companyId || !sig) return null;
 
     const expected = createHmac("sha256", unsubscribeSecret())

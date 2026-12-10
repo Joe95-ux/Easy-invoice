@@ -66,6 +66,9 @@ function sendStatusVariant(
 function campaignStatusLabel(campaign: SerializedRetentionCampaign): string {
   if (campaign.status === "SENDING") return "Sending";
   if (campaign.sentCount > 0 && campaign.failedCount > 0) return "Partial";
+  if (campaign.status === "SENT" && campaign.sentCount === 0 && campaign.failedCount === 0) {
+    return "Skipped";
+  }
   if (campaign.status === "SENT") return "Sent";
   if (campaign.status === "FAILED") return "Failed";
   return "Draft";
@@ -76,6 +79,9 @@ function campaignStatusVariant(
 ): "success" | "destructive" | "warning" | "outline" {
   if (campaign.status === "SENDING") return "outline";
   if (campaign.sentCount > 0 && campaign.failedCount > 0) return "warning";
+  if (campaign.status === "SENT" && campaign.sentCount === 0 && campaign.failedCount === 0) {
+    return "outline";
+  }
   if (campaign.status === "SENT") return "success";
   if (campaign.status === "FAILED") return "destructive";
   return "outline";

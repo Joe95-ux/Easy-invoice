@@ -67,6 +67,18 @@ export async function PATCH(request: Request, context: RouteContext) {
   const parsed = clientSchema.safeParse(body);
   if (!parsed.success) return validationError(parsed.error);
 
+  const hasMarketingOptIn =
+    body !== null && typeof body === "object" && "marketingOptIn" in body;
+  const nextMarketingOptIn = hasMarketingOptIn
+    ? (parsed.data.marketingOptIn ?? existing.marketingOptIn)
+    : existing.marketingOptIn;
+  const marketingConsentUpdate =
+    nextMarketingOptIn === existing.marketingOptIn
+      ? {}
+      : nextMarketingOptIn
+        ? { marketingOptIn: true, marketingOptInAt: new Date(), marketingOptOutAt: null }
+        : { marketingOptIn: false, marketingOptOutAt: new Date(), marketingOptInAt: null };
+
   const client = await prisma.client.update({
     where: { id },
     data: {
@@ -80,12 +92,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       country: parsed.data.country || null,
       notes: parsed.data.notes || null,
       defaultHourlyRate: parsed.data.defaultHourlyRate ?? null,
-      marketingOptIn: parsed.data.marketingOptIn ?? true,
-      ...(parsed.data.marketingOptIn === false
-        ? { marketingOptOutAt: new Date(), marketingOptInAt: null }
-        : existing.marketingOptIn
-          ? {}
-          : { marketingOptInAt: new Date(), marketingOptOutAt: null }),
+      ...marketingConsentUpdate,
     },
   });
 

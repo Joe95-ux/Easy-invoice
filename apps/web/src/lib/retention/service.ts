@@ -325,7 +325,7 @@ async function issueRetentionFollowUp(parentId: string): Promise<string | null> 
   const since = parent.sentAt;
   const sentRows = await prisma.retentionCampaignSend.findMany({
     where: { campaignId: parent.id, status: "SENT" },
-    select: { clientId: true, email: true },
+    select: { clientId: true },
   });
   if (sentRows.length === 0) {
     await prisma.retentionCampaign.updateMany({
@@ -335,10 +335,10 @@ async function issueRetentionFollowUp(parentId: string): Promise<string | null> 
     return null;
   }
 
-  const emailByClient = new Map(sentRows.map((row) => [row.clientId, row.email]));
+  const sentClientIds = [...new Set(sentRows.map((row) => row.clientId))];
   const clients = await prisma.client.findMany({
     where: {
-      id: { in: [...emailByClient.keys()] },
+      id: { in: sentClientIds },
       companyId: parent.companyId,
       archivedAt: null,
       marketingOptIn: true,
@@ -348,7 +348,7 @@ async function issueRetentionFollowUp(parentId: string): Promise<string | null> 
   });
 
   const audience = clients.flatMap((client) => {
-    const email = client.email?.trim() || emailByClient.get(client.id)?.trim();
+    const email = client.email?.trim();
     if (!email) return [];
     return [{ id: client.id, email }];
   });
@@ -420,7 +420,7 @@ async function finishRetentionCampaign(
   const status: RetentionCampaignStatus =
     sentCount > 0 || failedCount === 0 ? "SENT" : "FAILED";
   const closeScheduledFollowUp =
-    status === "FAILED" &&
+    sentCount === 0 &&
     campaign != null &&
     campaign.followUpOfId == null &&
     campaign.followUpAfterDays != null &&
@@ -456,7 +456,12 @@ export async function processRetentionBatch(
   try {
     return await prisma.$transaction(
       async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`retention:${campaignId}`}, 0))`;
+        const [lockRow] = await tx.$queryRaw<Array<{ locked: boolean }>>`
+          SELECT pg_try_advisory_xact_lock(hashtextextended(${`retention:${campaignId}`}, 0)) AS locked
+        `;
+        if (!lockRow?.locked) {
+          return { done: false, busy: true, processed: 0 };
+        }
 
         const campaign = await tx.retentionCampaign.findUnique({
           where: { id: campaignId },
@@ -652,6 +657,7 @@ export async function optOutClientMarketing(clientId: string, companyId: string)
     data: {
       marketingOptIn: false,
       marketingOptOutAt: new Date(),
+      marketingOptInAt: null,
     },
     select: { id: true, name: true, marketingOptIn: true },
   });
