@@ -699,6 +699,8 @@ type SendRetentionEmailInput = {
   /** One-click endpoint for mail clients. Falls back to unsubscribeUrl. */
   listUnsubscribeUrl?: string;
   replyTo?: string | null;
+  /** Resend Idempotency-Key to prevent duplicate sends on retry. */
+  idempotencyKey?: string;
 };
 
 /** One-off retention / win-back email (not transactional invoice mail). */
@@ -708,16 +710,17 @@ export async function sendRetentionEmail(input: SendRetentionEmailInput) {
   const body = formatPersonalMessage(input.message);
   const company = escapeHtml(input.companyName);
 
-  const { data, error } = await resend.emails.send({
-    from,
-    to: input.to,
-    subject: input.subject,
-    ...(sanitizeReplyTo(input.replyTo) ? { replyTo: sanitizeReplyTo(input.replyTo) } : {}),
-    headers: {
-      "List-Unsubscribe": `<${input.listUnsubscribeUrl ?? input.unsubscribeUrl}>`,
-      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-    },
-    html: `
+  const { data, error } = await resend.emails.send(
+    {
+      from,
+      to: input.to,
+      subject: input.subject,
+      ...(sanitizeReplyTo(input.replyTo) ? { replyTo: sanitizeReplyTo(input.replyTo) } : {}),
+      headers: {
+        "List-Unsubscribe": `<${input.listUnsubscribeUrl ?? input.unsubscribeUrl}>`,
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+      },
+      html: `
       ${body}
       <p style="margin-top:24px">— ${company}</p>
       <hr style="border:none;border-top:1px solid #e5e7eb;margin:28px 0 16px" />
@@ -727,7 +730,9 @@ export async function sendRetentionEmail(input: SendRetentionEmailInput) {
         (invoice and payment emails are unaffected).
       </p>
     `,
-  });
+    },
+    input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : undefined,
+  );
 
   if (error) {
     throw new Error(error.message);

@@ -50,6 +50,7 @@ import { cn } from "@/lib/utils";
 
 const SEND_STATUS_LABEL: Record<SerializedRetentionCampaign["sends"][number]["status"], string> = {
   QUEUED: "Queued",
+  SENDING: "Sending",
   SENT: "Sent",
   FAILED: "Failed",
   SKIPPED: "Skipped",
@@ -778,7 +779,7 @@ function RecipientLog({
           </div>
           <div className="flex shrink-0 flex-col items-end gap-1">
             <Badge variant={sendStatusVariant(send.status)}>{SEND_STATUS_LABEL[send.status]}</Badge>
-            {send.status === "QUEUED" ? null : (
+            {send.status === "QUEUED" || send.status === "SENDING" ? null : (
               <span className="text-xs text-muted-foreground">{formatDateTime(send.sentAt)}</span>
             )}
           </div>

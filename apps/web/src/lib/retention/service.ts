@@ -19,13 +19,17 @@ export const RETENTION_MAX_RECIPIENTS = 200;
 
 const SEND_STATUS_RANK: Record<RetentionSendStatus, number> = {
   FAILED: 0,
-  QUEUED: 1,
-  SKIPPED: 2,
-  SENT: 3,
+  SENDING: 1,
+  QUEUED: 2,
+  SKIPPED: 3,
+  SENT: 4,
 };
 
 /** Emails per background batch. Kept small so one invocation stays inside a function timeout. */
 export const RETENTION_SEND_BATCH = 8;
+
+/** Reclaim rows stuck in SENDING after a crashed worker. Safely above Vercel's 60s maxDuration. */
+const STALE_SEND_CLAIM_MS = 5 * 60 * 1000;
 
 export { RETENTION_FOLLOW_UP_DAYS } from "@/lib/retention/follow-up";
 
@@ -391,23 +395,14 @@ export type RetentionBatchResult = {
   processed: number;
 };
 
-function isTransactionBusy(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error as { code: string }).code === "P2028"
-  );
-}
-
 async function finishRetentionCampaign(
-  tx: Pick<typeof prisma, "retentionCampaignSend" | "retentionCampaign">,
+  db: Pick<typeof prisma, "retentionCampaignSend" | "retentionCampaign">,
   campaignId: string,
 ) {
   const [sentCount, failedCount, campaign] = await Promise.all([
-    tx.retentionCampaignSend.count({ where: { campaignId, status: "SENT" } }),
-    tx.retentionCampaignSend.count({ where: { campaignId, status: "FAILED" } }),
-    tx.retentionCampaign.findUnique({
+    db.retentionCampaignSend.count({ where: { campaignId, status: "SENT" } }),
+    db.retentionCampaignSend.count({ where: { campaignId, status: "FAILED" } }),
+    db.retentionCampaign.findUnique({
       where: { id: campaignId },
       select: {
         followUpOfId: true,
@@ -426,8 +421,8 @@ async function finishRetentionCampaign(
     campaign.followUpAfterDays != null &&
     campaign.followUpResolvedAt == null;
 
-  await tx.retentionCampaign.update({
-    where: { id: campaignId },
+  await db.retentionCampaign.updateMany({
+    where: { id: campaignId, status: "SENDING" },
     data: {
       status,
       sentAt: new Date(),
@@ -438,7 +433,11 @@ async function finishRetentionCampaign(
   });
 }
 
-/** Send the next handful of queued recipients. Safe to run more than once. */
+/**
+ * Claim the next batch of queued recipients in a short transaction, then send
+ * and commit each row outside any transaction so a timeout or crash never rolls
+ * back already-delivered emails.
+ */
 export async function processRetentionBatch(
   campaignId: string,
   originInput?: string,
@@ -453,133 +452,158 @@ export async function processRetentionBatch(
     }
   }
 
-  try {
-    return await prisma.$transaction(
-      async (tx) => {
-        const [lockRow] = await tx.$queryRaw<Array<{ locked: boolean }>>`
-          SELECT pg_try_advisory_xact_lock(hashtextextended(${`retention:${campaignId}`}, 0)) AS locked
-        `;
-        if (!lockRow?.locked) {
-          return { done: false, busy: true, processed: 0 };
-        }
-
-        const campaign = await tx.retentionCampaign.findUnique({
-          where: { id: campaignId },
-          include: {
-            company: { select: { id: true, name: true, email: true } },
-            followUpOf: { select: { sentAt: true } },
-          },
-        });
-        if (!campaign || campaign.status !== "SENDING") {
-          return { done: true, busy: false, processed: 0 };
-        }
-
-        const queued = await tx.retentionCampaignSend.findMany({
-          where: { campaignId, status: "QUEUED" },
-          orderBy: { id: "asc" },
-          take: RETENTION_SEND_BATCH,
-          include: {
-            client: { select: { id: true, name: true, marketingOptIn: true, archivedAt: true } },
-          },
-        });
-
-        if (queued.length === 0) {
-          await finishRetentionCampaign(tx, campaignId);
-          return { done: true, busy: false, processed: 0 };
-        }
-
-        for (const row of queued) {
-          if (!row.client.marketingOptIn) {
-            await tx.retentionCampaignSend.update({
-              where: { id: row.id },
-              data: { status: "SKIPPED", error: null },
-            });
-            continue;
-          }
-
-          if (campaign.followUpOf) {
-            let skipReason: string | null = null;
-            if (row.client.archivedAt) {
-              skipReason = "Client is archived";
-            } else if (campaign.followUpOf.sentAt) {
-              const activity = await tx.invoice.count({
-                where: {
-                  companyId: campaign.companyId,
-                  clientId: row.clientId,
-                  ...invoiceActivitySince(campaign.followUpOf.sentAt),
-                },
-              });
-              if (activity > 0) skipReason = "Has a newer invoice";
-            }
-            if (skipReason) {
-              await tx.retentionCampaignSend.update({
-                where: { id: row.id },
-                data: { status: "SKIPPED", error: skipReason },
-              });
-              continue;
-            }
-          }
-
-          const token = retentionUnsubscribeToken(row.clientId, campaign.companyId);
-          const unsubscribeUrl = `${origin}/unsubscribe/${token}`;
-          const listUnsubscribeUrl = `${origin}/api/public/unsubscribe?token=${encodeURIComponent(token)}`;
-          try {
-            await sendRetentionEmail({
-              to: row.email,
-              companyName: campaign.company.name,
-              subject: personalizeRetentionMessage(campaign.subject, {
-                name: row.client.name,
-                company: campaign.company.name,
-              }),
-              message: personalizeRetentionMessage(campaign.message, {
-                name: row.client.name,
-                company: campaign.company.name,
-              }),
-              unsubscribeUrl,
-              listUnsubscribeUrl,
-              replyTo: campaign.company.email,
-            });
-            await tx.retentionCampaignSend.update({
-              where: { id: row.id },
-              data: { status: "SENT", sentAt: new Date(), error: null },
-            });
-          } catch (error) {
-            await tx.retentionCampaignSend.update({
-              where: { id: row.id },
-              data: {
-                status: "FAILED",
-                sentAt: new Date(),
-                error: error instanceof Error ? error.message : "Send failed",
-              },
-            });
-          }
-        }
-
-        const remaining = await tx.retentionCampaignSend.count({
-          where: { campaignId, status: "QUEUED" },
-        });
-        const [sentCount, failedCount] = await Promise.all([
-          tx.retentionCampaignSend.count({ where: { campaignId, status: "SENT" } }),
-          tx.retentionCampaignSend.count({ where: { campaignId, status: "FAILED" } }),
-        ]);
-
-        if (remaining === 0) {
-          await finishRetentionCampaign(tx, campaignId);
-          return { done: true, busy: false, processed: queued.length };
-        }
-
-        await tx.retentionCampaign.update({
-          where: { id: campaignId },
-          data: { sentCount, failedCount },
-        });
-        return { done: false, busy: false, processed: queued.length };
+  const claim = await prisma.$transaction(async (tx) => {
+    const campaign = await tx.retentionCampaign.findUnique({
+      where: { id: campaignId },
+      include: {
+        company: { select: { id: true, name: true, email: true } },
+        followUpOf: { select: { sentAt: true } },
       },
-      { maxWait: 10_000, timeout: 55_000 },
-    );
-  } catch (error) {
-    if (isTransactionBusy(error)) return { done: false, busy: true, processed: 0 };
-    throw error;
+    });
+    if (!campaign || campaign.status !== "SENDING") {
+      return { state: "done" as const };
+    }
+
+    // Re-queue rows left in SENDING by a crashed worker (Resend Idempotency-Key prevents dupes).
+    const staleBefore = new Date(Date.now() - STALE_SEND_CLAIM_MS);
+    await tx.retentionCampaignSend.updateMany({
+      where: {
+        campaignId,
+        status: "SENDING",
+        OR: [{ claimedAt: null }, { claimedAt: { lt: staleBefore } }],
+      },
+      data: { status: "QUEUED", claimedAt: null },
+    });
+
+    const claimedIds = await tx.$queryRaw<Array<{ id: string }>>`
+      UPDATE "RetentionCampaignSend"
+      SET status = 'SENDING'::"RetentionSendStatus", "claimedAt" = NOW()
+      WHERE id IN (
+        SELECT id
+        FROM "RetentionCampaignSend"
+        WHERE "campaignId" = ${campaignId}
+          AND status = 'QUEUED'::"RetentionSendStatus"
+        ORDER BY id ASC
+        LIMIT ${Prisma.raw(String(RETENTION_SEND_BATCH))}
+        FOR UPDATE SKIP LOCKED
+      )
+      RETURNING id
+    `;
+
+    if (claimedIds.length === 0) {
+      const activeSending = await tx.retentionCampaignSend.count({
+        where: { campaignId, status: "SENDING" },
+      });
+      if (activeSending > 0) {
+        return { state: "busy" as const };
+      }
+      await finishRetentionCampaign(tx, campaignId);
+      return { state: "done" as const };
+    }
+
+    const rows = await tx.retentionCampaignSend.findMany({
+      where: { id: { in: claimedIds.map((r) => r.id) } },
+      orderBy: { id: "asc" },
+      include: {
+        client: { select: { id: true, name: true, marketingOptIn: true, archivedAt: true } },
+      },
+    });
+
+    return { state: "claimed" as const, campaign, rows };
+  });
+
+  if (claim.state === "done") return { done: true, busy: false, processed: 0 };
+  if (claim.state === "busy") return { done: false, busy: true, processed: 0 };
+
+  const { campaign, rows } = claim;
+
+  for (const row of rows) {
+    if (!row.client.marketingOptIn) {
+      await prisma.retentionCampaignSend.update({
+        where: { id: row.id },
+        data: { status: "SKIPPED", error: null, claimedAt: null },
+      });
+      continue;
+    }
+
+    if (campaign.followUpOf) {
+      let skipReason: string | null = null;
+      if (row.client.archivedAt) {
+        skipReason = "Client is archived";
+      } else if (campaign.followUpOf.sentAt) {
+        const activity = await prisma.invoice.count({
+          where: {
+            companyId: campaign.companyId,
+            clientId: row.clientId,
+            ...invoiceActivitySince(campaign.followUpOf.sentAt),
+          },
+        });
+        if (activity > 0) skipReason = "Has a newer invoice";
+      }
+      if (skipReason) {
+        await prisma.retentionCampaignSend.update({
+          where: { id: row.id },
+          data: { status: "SKIPPED", error: skipReason, claimedAt: null },
+        });
+        continue;
+      }
+    }
+
+    const token = retentionUnsubscribeToken(row.clientId, campaign.companyId);
+    const unsubscribeUrl = `${origin}/unsubscribe/${token}`;
+    const listUnsubscribeUrl = `${origin}/api/public/unsubscribe?token=${encodeURIComponent(token)}`;
+    try {
+      await sendRetentionEmail({
+        to: row.email,
+        companyName: campaign.company.name,
+        subject: personalizeRetentionMessage(campaign.subject, {
+          name: row.client.name,
+          company: campaign.company.name,
+        }),
+        message: personalizeRetentionMessage(campaign.message, {
+          name: row.client.name,
+          company: campaign.company.name,
+        }),
+        unsubscribeUrl,
+        listUnsubscribeUrl,
+        replyTo: campaign.company.email,
+        idempotencyKey: `retention-send-${row.id}`,
+      });
+      await prisma.retentionCampaignSend.update({
+        where: { id: row.id },
+        data: { status: "SENT", sentAt: new Date(), error: null, claimedAt: null },
+      });
+    } catch (error) {
+      await prisma.retentionCampaignSend.update({
+        where: { id: row.id },
+        data: {
+          status: "FAILED",
+          sentAt: new Date(),
+          error: error instanceof Error ? error.message : "Send failed",
+          claimedAt: null,
+        },
+      });
+    }
   }
+
+  const [remaining, sentCount, failedCount] = await Promise.all([
+    prisma.retentionCampaignSend.count({
+      where: { campaignId, status: { in: ["QUEUED", "SENDING"] } },
+    }),
+    prisma.retentionCampaignSend.count({ where: { campaignId, status: "SENT" } }),
+    prisma.retentionCampaignSend.count({ where: { campaignId, status: "FAILED" } }),
+  ]);
+
+  if (remaining === 0) {
+    await finishRetentionCampaign(prisma, campaignId);
+    return { done: true, busy: false, processed: rows.length };
+  }
+
+  await prisma.retentionCampaign.updateMany({
+    where: { id: campaignId, status: "SENDING" },
+    data: { sentCount, failedCount },
+  });
+  return { done: false, busy: false, processed: rows.length };
 }
 
 export async function listSendingRetentionCampaignIds(): Promise<string[]> {
