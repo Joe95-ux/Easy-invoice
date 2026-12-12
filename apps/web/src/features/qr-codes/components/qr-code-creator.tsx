@@ -190,9 +190,9 @@ export function QrCodeCreator({
     guardedPush,
   } = useUnsavedChangesGuard({ enabled: isDirty && !submitting });
 
-  const stepValid = useMemo(() => {
-    if (currentStepId === "type") return true;
-    if (currentStepId === "content") {
+  function isStepValid(stepId: string | undefined): boolean {
+    if (stepId === "type") return true;
+    if (stepId === "content") {
       if (!qrPreviewEnabled) return false;
       if (form.passwordEnabled) {
         const password = form.password.trim();
@@ -207,7 +207,25 @@ export function QrCodeCreator({
       return true;
     }
     return true;
-  }, [currentStepId, form, initial?.passwordProtected, qrPreviewEnabled]);
+  }
+
+  const stepValid = isStepValid(currentStepId);
+  const canCreate = isStepValid("content");
+
+  function goToStep(next: number) {
+    if (next <= step) {
+      setStep(next);
+      return;
+    }
+    for (let index = 0; index < next; index += 1) {
+      if (!isStepValid(steps[index]?.id)) {
+        toast.error("Fill in the required fields to continue.");
+        setStep(index);
+        return;
+      }
+    }
+    setStep(next);
+  }
 
   function goNext() {
     if (!stepValid) {
@@ -222,6 +240,10 @@ export function QrCodeCreator({
   }
 
   async function handleSubmit() {
+    if (!canCreate) {
+      toast.error("Fill in the required fields to continue.");
+      return;
+    }
     setSubmitting(true);
     try {
       const payload = {
@@ -282,17 +304,24 @@ export function QrCodeCreator({
     }
   }
 
-  function handleExport() {
-    const canvas = previewRef.current?.getCanvas();
-    if (!canvas) {
-      toast.error("QR code is not ready yet");
-      return;
+  async function handleExport() {
+    const started = Date.now();
+    while (Date.now() - started < 8000) {
+      const preview = previewRef.current;
+      if (preview?.isReady()) {
+        const canvas = preview.getCanvas();
+        if (canvas) {
+          try {
+            exportQrCanvas(canvas, exportFormat, slugForFile(created?.name ?? form.name));
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : "Could not export QR code");
+          }
+          return;
+        }
+      }
+      await new Promise((resolve) => requestAnimationFrame(resolve));
     }
-    try {
-      exportQrCanvas(canvas, exportFormat, slugForFile(created?.name ?? form.name));
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not export QR code");
-    }
+    toast.error("QR code is not ready yet");
   }
 
   async function handleShare() {
@@ -426,7 +455,7 @@ export function QrCodeCreator({
                     ))}
                   </SelectContent>
                 </Select>
-                <Button size="lg" className="flex-1" onClick={handleExport}>
+                <Button size="lg" className="flex-1" onClick={() => void handleExport()}>
                   {isPrint ? (
                     <PrinterIcon className="size-4" />
                   ) : (
@@ -526,7 +555,10 @@ export function QrCodeCreator({
             ) : (
               <span />
             )}
-            <Button onClick={goNext} disabled={submitting || !stepValid}>
+            <Button
+              onClick={goNext}
+              disabled={submitting || !stepValid || (isLastStep && !canCreate)}
+            >
               {isLastStep
                 ? mode === "edit"
                   ? "Save changes"
@@ -537,7 +569,7 @@ export function QrCodeCreator({
         }
       >
         <div className="space-y-6">
-          <FormStepProgress steps={steps} step={step} onStepChange={setStep} />
+          <FormStepProgress steps={steps} step={step} onStepChange={goToStep} />
 
           {currentStepId === "type" && (
             <div className="grid gap-3 sm:grid-cols-2">
@@ -585,6 +617,7 @@ export function QrCodeCreator({
                 required
                 value={form.name}
                 onChange={(value) => update("name", value)}
+                maxLength={80}
                 placeholder={
                   form.type === "PDF" ? "Q3 Growth Report" : "e.g. Fall menu, Team card"
                 }

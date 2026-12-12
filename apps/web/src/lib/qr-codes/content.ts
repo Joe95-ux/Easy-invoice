@@ -6,6 +6,7 @@ import type {
   VcardContent,
   WifiContent,
 } from "@/lib/qr-codes/types";
+import { safeQrHttpHref } from "@/lib/qr-codes/url";
 
 export const QR_TYPE_LABEL: Record<QrCodeType, string> = {
   LINK: "Website / Link",
@@ -128,7 +129,9 @@ export function resolveRedirectUrl(
   type: QrCodeType,
   content: Record<string, unknown>,
 ): string | null {
-  if (type === "LINK" && typeof content.url === "string") return content.url;
+  if (type === "LINK" && typeof content.url === "string") {
+    return safeQrHttpHref(content.url);
+  }
   return null;
 }
 

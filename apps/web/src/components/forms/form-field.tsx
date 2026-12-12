@@ -22,6 +22,7 @@ type FormFieldProps = {
   autoComplete?: string;
   min?: number;
   max?: number;
+  maxLength?: number;
   step?: number | string;
   className?: string;
 };
@@ -39,6 +40,7 @@ export function FormField({
   autoComplete,
   min,
   max,
+  maxLength,
   step,
   className,
 }: FormFieldProps) {
@@ -58,6 +60,7 @@ export function FormField({
           autoComplete={autoComplete}
           min={min}
           max={max}
+          maxLength={maxLength}
           step={step}
           onChange={(event) => onChange(event.target.value)}
         />

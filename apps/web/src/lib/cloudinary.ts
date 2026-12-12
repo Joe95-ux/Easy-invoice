@@ -192,7 +192,12 @@ export async function uploadCompanyLogoFromUrl(
 }
 
 export function validateQrPdfFile(file: File): string | null {
-  if (file.type !== "application/pdf") {
+  const namedPdf = file.name.toLowerCase().endsWith(".pdf");
+  // Some browsers send an empty MIME type for local PDF files.
+  if (file.type && file.type !== "application/pdf") {
+    return "File must be a PDF";
+  }
+  if (!file.type && !namedPdf) {
     return "File must be a PDF";
   }
   if (file.size > MAX_QR_PDF_BYTES) {

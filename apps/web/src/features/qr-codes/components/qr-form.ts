@@ -15,6 +15,7 @@ import type {
   WifiEncryption,
 } from "@/lib/qr-codes/types";
 import { SOCIAL_PLATFORMS } from "@/lib/qr-codes/types";
+import { isQrHttpUrl, normalizeQrHttpUrl } from "@/lib/qr-codes/url";
 
 export type QrFormState = {
   name: string;
@@ -322,11 +323,27 @@ function withValues(entries: Record<string, string>): Record<string, string> {
   return result;
 }
 
+function normalizedHttpUrl(value: string): string {
+  return normalizeQrHttpUrl(value);
+}
+
+function isFilledHttpUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  return isQrHttpUrl(normalizedHttpUrl(trimmed));
+}
+
+function socialLinksComplete(links: SocialLink[], requireOne: boolean): boolean {
+  const filled = links.filter((link) => link.url.trim());
+  if (requireOne && filled.length === 0) return false;
+  return filled.every((link) => isFilledHttpUrl(link.url));
+}
+
 /** Build the type-specific content payload sent to the API. */
 export function buildQrContent(form: QrFormState): Record<string, unknown> {
   switch (form.type) {
     case "LINK":
-      return { url: form.url.trim() };
+      return { url: normalizedHttpUrl(form.url) };
     case "PDF": {
       const pdf: Record<string, unknown> = withValues({
         fileUrl: form.fileUrl,
@@ -335,7 +352,7 @@ export function buildQrContent(form: QrFormState): Record<string, unknown> {
         companyName: form.companyName,
         title: form.name,
         description: form.description,
-        website: form.website,
+        website: form.website.trim() ? normalizedHttpUrl(form.website) : "",
         ctaLabel: form.ctaLabel,
       });
       if (form.deliveryType === "authenticated" || form.deliveryType === "upload") {
@@ -355,12 +372,12 @@ export function buildQrContent(form: QrFormState): Record<string, unknown> {
           subtitle: form.businessSubtitle,
           imageUrl: form.vcardImageUrl,
           ctaLabel: form.ctaLabel,
-          ctaUrl: form.ctaUrl,
+          ctaUrl: form.ctaUrl.trim() ? normalizedHttpUrl(form.ctaUrl) : "",
           address: form.address,
           contactName,
           phone: form.phone,
           email: form.email,
-          website: form.website,
+          website: form.website.trim() ? normalizedHttpUrl(form.website) : "",
           about: form.aboutCompany,
           // Legacy mirrors so older consumers still work.
           fullName: contactName || companyName,
@@ -371,7 +388,7 @@ export function buildQrContent(form: QrFormState): Record<string, unknown> {
           .filter((link) => link.url.trim())
           .map((link) => ({
             platform: link.platform,
-            url: link.url.trim(),
+            url: normalizedHttpUrl(link.url),
             ...withValues({ label: link.label ?? "" }),
           })),
         facilities: form.facilities,
@@ -390,7 +407,7 @@ export function buildQrContent(form: QrFormState): Record<string, unknown> {
       const optional = withValues({
         location: form.location,
         description: form.description,
-        url: form.eventUrl,
+        url: form.eventUrl.trim() ? normalizedHttpUrl(form.eventUrl) : "",
       });
       const end = toIso(form.endAt);
       if (end) content.endAt = end;
@@ -434,7 +451,7 @@ export function buildQrContent(form: QrFormState): Record<string, unknown> {
           .filter((link) => link.url.trim())
           .map((link) => ({
             platform: link.platform,
-            url: link.url.trim(),
+            url: normalizedHttpUrl(link.url),
             ...withValues({ label: link.label ?? "" }),
           })),
       };
@@ -461,17 +478,28 @@ export function buildQrContent(form: QrFormState): Record<string, unknown> {
 export function isContentComplete(form: QrFormState): boolean {
   switch (form.type) {
     case "LINK":
-      return form.url.trim().length > 0;
+      return isFilledHttpUrl(form.url) && form.url.trim().length > 0;
     case "PDF":
-      return form.fileUrl.trim().length > 0;
+      return form.fileUrl.trim().length > 0 && isFilledHttpUrl(form.website);
     case "VCARD":
       return (
-        form.companyName.trim().length > 0 ||
-        form.organization.trim().length > 0 ||
-        form.fullName.trim().length > 0
+        (form.companyName.trim().length > 0 ||
+          form.organization.trim().length > 0 ||
+          form.fullName.trim().length > 0) &&
+        isFilledHttpUrl(form.website) &&
+        isFilledHttpUrl(form.ctaUrl) &&
+        socialLinksComplete(form.businessLinks, false)
       );
-    case "EVENT":
-      return form.title.trim().length > 0 && form.startAt.trim().length > 0;
+    case "EVENT": {
+      if (form.title.trim().length === 0 || form.startAt.trim().length === 0) return false;
+      if (!isFilledHttpUrl(form.eventUrl)) return false;
+      if (form.endAt.trim()) {
+        const start = new Date(form.startAt).getTime();
+        const end = new Date(form.endAt).getTime();
+        if (Number.isFinite(start) && Number.isFinite(end) && end < start) return false;
+      }
+      return true;
+    }
     case "MENU":
       return (
         form.venueName.trim().length > 0 &&
@@ -485,7 +513,7 @@ export function isContentComplete(form: QrFormState): boolean {
     case "SOCIAL":
       return (
         form.socialTitle.trim().length > 0 &&
-        form.socialLinks.some((link) => link.url.trim().length > 0)
+        socialLinksComplete(form.socialLinks, true)
       );
     case "COUPON":
       return form.couponCode.trim().length > 0;

@@ -1,15 +1,27 @@
 import { z } from "zod";
 import { BUSINESS_FACILITIES } from "@/lib/qr-codes/business";
 import { MAX_SOCIAL_LINKS, SOCIAL_PLATFORMS } from "@/lib/qr-codes/types";
+import { isQrHttpUrl, normalizeQrHttpUrl } from "@/lib/qr-codes/url";
 
 const hexColor = z.string().regex(/^#[0-9A-Fa-f]{6}$/, "Use a valid hex color");
+
+const httpUrl = z
+  .string()
+  .trim()
+  .min(1, "Enter a valid URL")
+  .transform(normalizeQrHttpUrl)
+  .refine(isQrHttpUrl, "Enter a valid http or https URL");
 
 const optionalUrl = z
   .string()
   .trim()
-  .url("Enter a valid URL")
   .optional()
-  .or(z.literal(""));
+  .or(z.literal(""))
+  .transform((value) => {
+    const raw = value ?? "";
+    return raw ? normalizeQrHttpUrl(raw) : "";
+  })
+  .refine((value) => !value || isQrHttpUrl(value), "Enter a valid http or https URL");
 
 const optionalEmail = z
   .string()
@@ -63,11 +75,15 @@ export const qrDesignSchema = z.object({
 });
 
 const linkContent = z.object({
-  url: z.string().trim().url("Enter a valid URL"),
+  url: httpUrl,
 });
 
 const pdfContent = z.object({
-  fileUrl: z.string().trim().url("Upload a PDF first"),
+  fileUrl: z
+    .string()
+    .trim()
+    .url("Upload a PDF first")
+    .refine(isQrHttpUrl, "Upload a PDF first"),
   fileName: z.string().trim().max(200).optional(),
   filePublicId: z.string().trim().max(300).optional(),
   deliveryType: z.enum(["authenticated", "upload"]).optional(),
@@ -103,7 +119,7 @@ const businessFacilitySchema = z.enum(BUSINESS_FACILITIES);
 
 const socialLinkSchema = z.object({
   platform: z.enum(SOCIAL_PLATFORMS),
-  url: z.string().trim().url("Enter a valid profile URL"),
+  url: httpUrl,
   label: z.string().trim().max(80).optional(),
 });
 
@@ -146,14 +162,27 @@ const vcardContent = z
     }
   });
 
-const eventContent = z.object({
-  title: z.string().trim().min(1, "Event title is required").max(160),
-  location: z.string().trim().max(200).optional(),
-  description: z.string().trim().max(1000).optional(),
-  startAt: dateTimeString,
-  endAt: dateTimeString.optional().or(z.literal("")),
-  url: optionalUrl,
-});
+const eventContent = z
+  .object({
+    title: z.string().trim().min(1, "Event title is required").max(160),
+    location: z.string().trim().max(200).optional(),
+    description: z.string().trim().max(1000).optional(),
+    startAt: dateTimeString,
+    endAt: dateTimeString.optional().or(z.literal("")),
+    url: optionalUrl,
+  })
+  .superRefine((value, ctx) => {
+    if (!value.endAt) return;
+    const start = new Date(value.startAt).getTime();
+    const end = new Date(value.endAt).getTime();
+    if (Number.isFinite(start) && Number.isFinite(end) && end < start) {
+      ctx.addIssue({
+        code: "custom",
+        message: "End time must be after the start time",
+        path: ["endAt"],
+      });
+    }
+  });
 
 const menuItemSchema = z.object({
   name: z.string().trim().min(1, "Item name is required").max(120),

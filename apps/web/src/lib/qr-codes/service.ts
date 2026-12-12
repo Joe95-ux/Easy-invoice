@@ -72,16 +72,13 @@ export async function recordQrScan(id: string): Promise<void> {
   await prisma.qrScan.create({ data: { qrCodeId: id, scannedAt: now } }).catch(() => undefined);
 }
 
-async function generateUniqueQrToken(): Promise<string> {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const token = generatePublicToken();
-    const existing = await prisma.qrCode.findUnique({
-      where: { token },
-      select: { id: true },
-    });
-    if (!existing) return token;
-  }
-  return generatePublicToken();
+function isUniqueTokenConflict(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code: string }).code === "P2002"
+  );
 }
 
 type CreateQrCodeInput = {
@@ -105,26 +102,35 @@ export async function createQrCode(input: CreateQrCodeInput): Promise<Serialized
     await assertCanCreateQrCode(input.companyId, company.plan);
   }
 
-  const token = await generateUniqueQrToken();
+  const password = input.password?.trim() ?? "";
   const passwordHash =
-    input.passwordEnabled && input.password
-      ? await hashQrPassword(input.password)
-      : null;
-  const qr = await prisma.qrCode.create({
-    data: {
-      companyId: input.companyId,
-      memberId: input.memberId || null,
-      name: input.name,
-      type: input.type,
-      token,
-      passwordHash,
-      content: input.content as Prisma.InputJsonValue,
-      design: input.design as unknown as Prisma.InputJsonValue,
-      ...(input.invoiceId ? { invoiceId: input.invoiceId } : {}),
-    },
-    include: QR_INCLUDE,
-  });
-  return serializeQrCode(qr);
+    input.passwordEnabled && password ? await hashQrPassword(password) : null;
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const token = generatePublicToken();
+    try {
+      const qr = await prisma.qrCode.create({
+        data: {
+          companyId: input.companyId,
+          memberId: input.memberId || null,
+          name: input.name,
+          type: input.type,
+          token,
+          passwordHash,
+          content: input.content as Prisma.InputJsonValue,
+          design: input.design as unknown as Prisma.InputJsonValue,
+          ...(input.invoiceId ? { invoiceId: input.invoiceId } : {}),
+        },
+        include: QR_INCLUDE,
+      });
+      return serializeQrCode(qr);
+    } catch (error) {
+      if (isUniqueTokenConflict(error) && attempt < 4) continue;
+      throw error;
+    }
+  }
+
+  throw new Error("Could not allocate a unique QR token");
 }
 
 type UpdateQrCodeInput = {
@@ -146,7 +152,8 @@ async function resolvePasswordHashUpdate(
 ): Promise<string | null | undefined> {
   if (input.passwordEnabled === undefined) return undefined;
   if (!input.passwordEnabled) return null;
-  if (input.password) return hashQrPassword(input.password);
+  const password = input.password?.trim() ?? "";
+  if (password) return hashQrPassword(password);
   return undefined;
 }
 
@@ -161,7 +168,7 @@ export async function updateQrCode(
   });
   if (!existing) return null;
 
-  if (input.passwordEnabled && !input.password && !existing.passwordHash) {
+  if (input.passwordEnabled && !(input.password?.trim()) && !existing.passwordHash) {
     throw new Error("PASSWORD_REQUIRED");
   }
 

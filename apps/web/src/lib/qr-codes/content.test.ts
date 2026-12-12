@@ -7,6 +7,7 @@ import {
   buildWifiUri,
   isCouponExpired,
   qrPrintValue,
+  resolveRedirectUrl,
 } from "./content";
 
 describe("qrPrintValue", () => {
@@ -36,6 +37,14 @@ describe("qrPrintValue", () => {
       ),
       "https://app.example/q/token",
     );
+  });
+});
+
+describe("resolveRedirectUrl", () => {
+  it("redirects http(s) link codes and blocks unsafe schemes", () => {
+    assert.equal(resolveRedirectUrl("LINK", { url: "https://pay.example" }), "https://pay.example");
+    assert.equal(resolveRedirectUrl("LINK", { url: "example.com" }), "https://example.com");
+    assert.equal(resolveRedirectUrl("LINK", { url: "javascript:alert(1)" }), null);
   });
 });
 

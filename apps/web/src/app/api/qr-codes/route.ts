@@ -3,7 +3,6 @@ import {
   parseJsonBody,
   requireApiMember,
   requireApiWriter,
-  validationError,
 } from "@/lib/api/validation";
 import {
   accessPasswordMissing,
@@ -29,7 +28,13 @@ export async function POST(request: Request) {
   if (body instanceof NextResponse) return body;
 
   const parsed = qrCodeSchema.safeParse(body);
-  if (!parsed.success) return validationError(parsed.error);
+  if (!parsed.success) {
+    const first = parsed.error.issues[0]?.message;
+    return NextResponse.json(
+      { error: first || "Invalid input", details: parsed.error.flatten() },
+      { status: 400 },
+    );
+  }
 
   if (parsed.data.passwordEnabled) {
     const password = parsed.data.password?.trim() ?? "";

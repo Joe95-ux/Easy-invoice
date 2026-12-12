@@ -41,6 +41,7 @@ import {
 import { normalizeQrDesign, resolveBusinessLandingColors } from "@/lib/qr-codes/design";
 import { formatPhoneForDisplay, toTelHref } from "@/lib/phone";
 import { qrUnlockCookieName, qrUnlockToken } from "@/lib/qr-codes/password";
+import { safeQrHttpHref } from "@/lib/qr-codes/url";
 import { getQrCodeByToken, recordQrScan } from "@/lib/qr-codes/service";
 import type {
   CouponContent,
@@ -115,11 +116,7 @@ export default async function QrScanPage({ params }: PageProps) {
       pdf.ctaLabel?.trim() || (ctaAction === "download" ? "Download PDF" : "View PDF");
     const fileHref =
       ctaAction === "download" ? `/q/${token}/file?dl=1` : `/q/${token}/file`;
-    const websiteHref = website
-      ? /^https?:\/\//i.test(website)
-        ? website
-        : `https://${website}`
-      : null;
+    const websiteHref = safeQrHttpHref(website);
     const sectionCls = "rounded-[10px] border border-border bg-muted/20 px-3 py-3 shadow-none";
     const design = normalizeQrDesign(qr.design);
     const palette = resolveBusinessLandingColors(design.fgColor, design.bgColor);
@@ -231,7 +228,7 @@ export default async function QrScanPage({ params }: PageProps) {
     const subtitle = vcard.subtitle?.trim();
     const coverImage = vcard.imageUrl?.trim() || "/business-cover.jpg";
     const ctaLabel = vcard.ctaLabel?.trim();
-    const ctaUrl = vcard.ctaUrl?.trim();
+    const ctaUrl = safeQrHttpHref(vcard.ctaUrl);
     const openNow = isOpenNow(vcard.openingHours);
     const weekdayToday = (
       ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"] as const
@@ -240,7 +237,10 @@ export default async function QrScanPage({ params }: PageProps) {
     const facilities = (vcard.facilities ?? [])
       .map((id) => BUSINESS_FACILITY_META.find((item) => item.id === id))
       .filter(Boolean);
-    const links = (vcard.links ?? []).filter((link) => link?.url?.trim());
+    const links = (vcard.links ?? []).flatMap((link) => {
+      const href = safeQrHttpHref(link?.url);
+      return href ? [{ ...link, url: href }] : [];
+    });
     const mapsUrl =
       vcard.locationLat != null && vcard.locationLng != null
         ? `https://www.google.com/maps/search/?api=1&query=${vcard.locationLat},${vcard.locationLng}`
@@ -455,13 +455,9 @@ export default async function QrScanPage({ params }: PageProps) {
                     {vcard.email}
                   </a>
                 )}
-                {vcard.website?.trim() && (
+                {safeQrHttpHref(vcard.website) && (
                   <a
-                    href={
-                      /^https?:\/\//i.test(vcard.website.trim())
-                        ? vcard.website.trim()
-                        : `https://${vcard.website.trim()}`
-                    }
+                    href={safeQrHttpHref(vcard.website)!}
                     target="_blank"
                     rel="noreferrer"
                     className="flex cursor-pointer items-center gap-2.5 text-sm text-muted-foreground"
@@ -540,9 +536,12 @@ export default async function QrScanPage({ params }: PageProps) {
           {event.location && (
             <ContactRow icon={<MapPinIcon className="size-4" />}>{event.location}</ContactRow>
           )}
-          {event.url && (
-            <ContactRow icon={<GlobeIcon className="size-4" />} href={event.url}>
-              {event.url}
+          {safeQrHttpHref(event.url) && (
+            <ContactRow
+              icon={<GlobeIcon className="size-4" />}
+              href={safeQrHttpHref(event.url)!}
+            >
+              {safeQrHttpHref(event.url)}
             </ContactRow>
           )}
           {event.description && (
@@ -666,7 +665,10 @@ export default async function QrScanPage({ params }: PageProps) {
 
   if (qr.type === "SOCIAL") {
     const social = content as unknown as SocialContent;
-    const links = (social.links ?? []).filter((link) => link?.url?.trim());
+    const links = (social.links ?? []).flatMap((link) => {
+      const href = safeQrHttpHref(link?.url);
+      return href ? [{ ...link, url: href }] : [];
+    });
     const coverImage =
       typeof social.imageUrl === "string" ? social.imageUrl.trim() : "";
 
