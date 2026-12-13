@@ -20,12 +20,13 @@ const draftDateSchema = z.preprocess(
   z.string().optional().nullable(),
 );
 
-/** AI often returns "" instead of null for missing contact fields. */
+/** AI often returns "" or a non-email string for missing contact fields. */
 const optionalEmailSchema = z.preprocess((value) => {
   if (value == null) return null;
   if (typeof value !== "string") return value;
   const trimmed = value.trim();
-  return trimmed === "" ? null : trimmed;
+  if (!trimmed) return null;
+  return z.string().email().safeParse(trimmed).success ? trimmed : null;
 }, z.string().email().nullable().optional());
 
 const optionalTextSchema = z.preprocess((value) => {
@@ -36,8 +37,10 @@ const optionalTextSchema = z.preprocess((value) => {
 }, z.string().nullable().optional());
 
 const currencySchema = z.preprocess((value) => {
-  if (typeof value === "string" && value.trim()) return value.trim().toUpperCase();
-  return value;
+  if (typeof value === "string" && /^[A-Za-z]{3}$/.test(value.trim())) {
+    return value.trim().toUpperCase();
+  }
+  return undefined;
 }, z.string().length(3).default("USD"));
 
 const taxRateSchema = z.preprocess((value) => {
@@ -171,11 +174,15 @@ export type InvoiceInstallmentInput = z.infer<typeof invoiceInstallmentInputSche
 export type UpdateInvoiceInput = z.infer<typeof updateInvoiceSchema>;
 
 export const parseInvoiceRequestSchema = z.object({
-  text: z.string().min(10),
+  text: z.string().trim().min(3, "Describe the job in a bit more detail."),
   localeHint: z.string().optional(),
   documentKind: z.enum(["invoice", "estimate"]).optional(),
   extractionMode: z.enum(["full", "lines_only"]).optional(),
   knownClientName: z.string().optional(),
+  referenceDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
 });
 
 export const documentExtractionModeSchema = z.enum(["full", "lines_only"]);

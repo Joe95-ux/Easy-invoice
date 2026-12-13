@@ -16,6 +16,22 @@ class LineItem(BaseModel):
     unit_price: float = Field(ge=0)
     amount: float = Field(ge=0)
 
+    @field_validator("description", mode="before")
+    @classmethod
+    def description_fallback(cls, value: object) -> object:
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return "Item"
+
+    @field_validator("quantity", mode="before")
+    @classmethod
+    def quantity_positive(cls, value: object) -> object:
+        try:
+            number = float(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return 1
+        return number if number > 0 else 1
+
 
 class DraftSection(BaseModel):
     title: str = ""
@@ -23,7 +39,7 @@ class DraftSection(BaseModel):
 
 
 class InvoiceDraft(BaseModel):
-    client_name: str
+    client_name: str = "Client"
     client_email: Optional[str] = None
     client_phone: Optional[str] = None
     client_address: Optional[str] = None
@@ -54,12 +70,21 @@ class InvoiceDraft(BaseModel):
             return _blank_to_none(value)
         return value
 
+    @field_validator("client_name", mode="before")
+    @classmethod
+    def client_name_fallback(cls, value: object) -> object:
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return "Client"
+
     @field_validator("currency", mode="before")
     @classmethod
     def normalize_currency(cls, value: object) -> object:
         if isinstance(value, str) and value.strip():
-            return value.strip().upper()
-        return value
+            code = value.strip().upper()
+            if len(code) == 3 and code.isalpha():
+                return code
+        return "USD"
 
     @field_validator("tax_rate", mode="before")
     @classmethod
@@ -82,7 +107,7 @@ class InvoiceDraft(BaseModel):
 
 
 class ParseInvoiceRequest(BaseModel):
-    text: str = Field(min_length=10)
+    text: str = Field(min_length=3)
     document_kind: Literal["invoice", "estimate"] = "invoice"
     extraction_mode: Literal["full", "lines_only"] = "full"
     locale_hint: Optional[str] = None

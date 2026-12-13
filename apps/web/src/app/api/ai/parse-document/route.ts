@@ -45,6 +45,7 @@ export async function POST(request: Request) {
   const documentKind = formData.get("documentKind");
   const extractionMode = formData.get("extractionMode");
   const knownClientName = formData.get("knownClientName");
+  const referenceDate = formData.get("referenceDate");
 
   if (!(file instanceof File)) {
     return NextResponse.json({ error: "No file provided" }, { status: 400 });
@@ -76,7 +77,10 @@ export async function POST(request: Request) {
       companyName: member.company.name,
       companyCurrency: member.company.currency,
       outputLanguage: "en",
-      referenceDate: new Date().toISOString().slice(0, 10),
+      referenceDate:
+        typeof referenceDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(referenceDate)
+          ? referenceDate
+          : new Date().toISOString().slice(0, 10),
       knownClientName:
         typeof knownClientName === "string" && knownClientName.trim()
           ? knownClientName.trim()

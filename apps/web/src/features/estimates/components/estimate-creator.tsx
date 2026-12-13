@@ -46,7 +46,7 @@ import {
 import type { ClientListItem } from "@/lib/clients";
 import { formatClientAddress } from "@/lib/clients";
 import { CURRENCY_OPTIONS } from "@/lib/geo/countries";
-import { normalizeDraftDate } from "@/lib/draft-dates";
+import { localIsoDate, normalizeDraftDate } from "@/lib/draft-dates";
 import {
   flattenSectionsToLineItems,
   groupLineItemsIntoSections,
@@ -189,7 +189,7 @@ export function EstimateCreator({
   );
   const [currency, setCurrency] = useState(initialValues?.currency ?? defaultCurrency);
   const [issueDate, setIssueDate] = useState(
-    initialValues?.issueDate?.slice(0, 10) ?? new Date().toISOString().slice(0, 10),
+    initialValues?.issueDate?.slice(0, 10) ?? localIsoDate(),
   );
   const [validUntil, setValidUntil] = useState(
     initialValues?.validUntil?.slice(0, 10) ?? "",
@@ -400,7 +400,9 @@ export function EstimateCreator({
       setClientAddress(draft.client_address ?? "");
       setNotes(draft.notes ?? "");
       setCurrency(draft.currency ?? defaultCurrency);
-      setTaxes(resolveAppliedTaxes({ taxRate: draft.tax_rate ?? 0 }));
+      if ((draft.tax_rate ?? 0) > 0) {
+        setTaxes(resolveAppliedTaxes({ taxRate: draft.tax_rate ?? 0 }));
+      }
       setDiscountMode("amount");
       setDiscountValue(draft.discount ?? 0);
       if (draft.issue_date) {
@@ -436,10 +438,8 @@ export function EstimateCreator({
       })),
     );
     setActiveTab("form");
-    setStep(
-      steps.findIndex((s) => s.id === (linesOnly ? "items" : "client")) ||
-        0,
-    );
+    const nextStep = steps.findIndex((s) => s.id === (linesOnly ? "items" : "client"));
+    setStep(nextStep >= 0 ? nextStep : 0);
   }
 
   function handleAddFromTime(items: LineItemInput[]): boolean {

@@ -19,7 +19,11 @@ import {
 import { DocumentUploadDialog } from "@/features/invoices/components/document-upload-dialog";
 import { VoiceInputVisualizer } from "@/features/invoices/components/voice-input-visualizer";
 import { useVoiceInput } from "@/hooks/use-voice-input";
-import { DOCUMENT_PARSE_CLIENT_TIMEOUT_MS } from "@/lib/ai-docs";
+import {
+  DOCUMENT_PARSE_CLIENT_TIMEOUT_MS,
+  TEXT_PARSE_CLIENT_TIMEOUT_MS,
+} from "@/lib/ai-docs";
+import { localIsoDate } from "@/lib/draft-dates";
 import { cn } from "@/lib/utils";
 import {
   invoiceDraftSchema,
@@ -138,7 +142,18 @@ export function AiDocumentParseTab({
       const response = await fetch("/api/ai/parse-invoice", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: displayText, documentKind: variant }),
+        body: JSON.stringify({
+          text: displayText,
+          documentKind: variant,
+          referenceDate: localIsoDate(),
+          ...(preferLinesOnly
+            ? {
+                extractionMode: "lines_only",
+                knownClientName: knownClientName?.trim() || undefined,
+              }
+            : {}),
+        }),
+        signal: AbortSignal.timeout(TEXT_PARSE_CLIENT_TIMEOUT_MS),
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -146,15 +161,24 @@ export function AiDocumentParseTab({
           typeof body.error === "string" ? body.error : "Failed to parse description",
         );
       }
-      onDraft(invoiceDraftSchema.parse(body), { sourceNotes: displayText.trim() });
+      onDraft(invoiceDraftSchema.parse(body), {
+        sourceNotes: displayText.trim(),
+        ...(preferLinesOnly ? { extraction_mode: "lines_only" as const } : {}),
+      });
       setAppliedSourceNotes(displayText.trim());
-      toast.success(labels.success);
-    } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "Could not parse that description. Try again or use the form.",
+      toast.success(
+        preferLinesOnly
+          ? "Line items imported — review the form before saving."
+          : labels.success,
       );
+    } catch (error) {
+      const message =
+        error instanceof Error && error.name === "TimeoutError"
+          ? "AI describe timed out. Try a shorter description."
+          : error instanceof Error
+            ? error.message
+            : "Could not parse that description. Try again or use the form.";
+      toast.error(message);
     } finally {
       setParsing(false);
     }
@@ -222,6 +246,7 @@ export function AiDocumentParseTab({
       formData.append("file", uploadFile);
       formData.append("documentKind", variant);
       formData.append("extractionMode", mode);
+      formData.append("referenceDate", localIsoDate());
       if (knownClientName?.trim()) {
         formData.append("knownClientName", knownClientName.trim());
       }

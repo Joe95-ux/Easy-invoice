@@ -54,7 +54,8 @@ SECTIONS (critical for remodel / multi-area jobs):
 PRICING (critical — never invent money):
 - ONLY put a unit_price / amount when the source explicitly states that price for that task or material.
 - If a task is mentioned with NO price, still create the line item with unit_price 0 and amount 0 so the user can fill it in. Do not guess market rates.
-- Never invent client email or phone. Do not invent tax, discount, or currency beyond clear defaults (USD when unspecified).
+- Never invent client email or phone. Do not invent tax or discount.
+- Use the company default currency from context when the source does not name a currency. Only fall back to USD if no default currency is provided.
 - Preserve stated dollar amounts exactly (e.g. $650 stays 650).
 
 LINE ITEMS:
@@ -96,7 +97,7 @@ NOTES:
 
 OTHER:
 - If tax is mentioned as a percent, set tax_rate as a decimal.
-- For missing non-price fields only, use safe defaults (e.g. client_name "Client", currency USD).
+- For missing non-price fields only, use safe defaults (e.g. client_name "Client", company default currency).
 - Set detected_language to the primary language of the input text.
 - Set confidence lower (e.g. 0.5–0.7) when many lines have unit_price 0 or the note is long/ambiguous.
 
@@ -111,6 +112,8 @@ EXTRACTION MODES:
   For lines_only, set client_name to known_client_name when provided, otherwise "Client".
   Do not invent client email, phone, or address. Leave issue_date and due_date null unless they are essential to a line item.
 """
+
+_PERCENT_HINT = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent)", re.IGNORECASE)
 
 _ROLLUP_HINT = re.compile(
     r"\b("
@@ -193,35 +196,78 @@ def _drop_section_rollups(items: list[LineItem]) -> list[LineItem]:
     return [item for i, item in enumerate(items) if i not in drop]
 
 
-def _normalize_draft(draft: InvoiceDraft) -> InvoiceDraft:
+def _normalize_currency(value: str | None, fallback: str | None) -> str:
+    for candidate in (value, fallback, "USD"):
+        if not candidate:
+            continue
+        code = candidate.strip().upper()
+        if len(code) == 3 and code.isalpha():
+            return code
+    return "USD"
+
+
+def _normalize_discount(discount: float, subtotal: float, source: str) -> float:
+    if subtotal <= 0 or discount <= 0:
+        return discount
+    # Model sometimes returns 0.075 for 7.5%.
+    if 0 < discount < 1:
+        return round(subtotal * discount, 2)
+    # Model sometimes returns 7.5 for "7.5%" instead of a dollar amount.
+    percents = [float(match) for match in _PERCENT_HINT.findall(source)]
+    if discount > 1 and any(abs(discount - percent) < 0.001 for percent in percents):
+        return round(subtotal * (discount / 100), 2)
+    return discount
+
+
+def _normalize_draft(
+    draft: InvoiceDraft,
+    *,
+    source: str = "",
+    company_currency: str | None = None,
+    known_client_name: str | None = None,
+    company_name: str | None = None,
+) -> InvoiceDraft:
     sections: list[DraftSection] = []
     for section in draft.sections:
         items: list[LineItem] = []
         for item in section.items:
-            amount = round(item.quantity * item.unit_price, 2)
-            items.append(item.model_copy(update={"amount": amount}))
+            quantity = item.quantity if item.quantity > 0 else 1
+            amount = round(quantity * item.unit_price, 2)
+            items.append(item.model_copy(update={"quantity": quantity, "amount": amount}))
         items = _drop_section_rollups(items)
         if items:
             sections.append(section.model_copy(update={"items": items}))
 
     if not sections and draft.line_items:
-        items = [
-            item.model_copy(update={"amount": round(item.quantity * item.unit_price, 2)})
-            for item in draft.line_items
-        ]
+        items = []
+        for item in draft.line_items:
+            quantity = item.quantity if item.quantity > 0 else 1
+            items.append(
+                item.model_copy(
+                    update={"quantity": quantity, "amount": round(quantity * item.unit_price, 2)},
+                )
+            )
         items = _drop_section_rollups(items)
         sections = [DraftSection(title="", items=items)]
 
     line_items = [item for section in sections for item in section.items]
     subtotal = round(sum(item.amount for item in line_items), 2)
-    discount = draft.discount
+    discount = _normalize_discount(draft.discount, subtotal, source)
 
-    # When the model returns a decimal rate (e.g. 0.075 for 7.5%) instead of dollars.
-    if subtotal > 0 and 0 < discount < 1:
-        discount = round(subtotal * discount, 2)
+    client_name = (draft.client_name or "").strip()
+    company = (company_name or "").strip()
+    known = (known_client_name or "").strip()
+    if not client_name or (company and client_name.lower() == company.lower()):
+        client_name = known or "Client"
 
     return draft.model_copy(
-        update={"sections": sections, "line_items": line_items, "discount": discount},
+        update={
+            "sections": sections,
+            "line_items": line_items,
+            "discount": discount,
+            "currency": _normalize_currency(draft.currency, company_currency),
+            "client_name": client_name,
+        },
     )
 
 
@@ -254,7 +300,13 @@ def parse_invoice_text(payload: ParseInvoiceRequest) -> InvoiceDraft:
 
     data = json.loads(content)
     draft = InvoiceDraft.model_validate(data)
-    return _normalize_draft(draft)
+    return _normalize_draft(
+        draft,
+        source=payload.text,
+        company_currency=payload.company_currency,
+        known_client_name=payload.known_client_name,
+        company_name=payload.company_name,
+    )
 
 
 def parse_invoice_from_images(
@@ -298,4 +350,10 @@ def parse_invoice_from_images(
 
     data = json.loads(body)
     draft = InvoiceDraft.model_validate(data)
-    return _normalize_draft(draft)
+    return _normalize_draft(
+        draft,
+        source=payload.text,
+        company_currency=payload.company_currency,
+        known_client_name=payload.known_client_name,
+        company_name=payload.company_name,
+    )

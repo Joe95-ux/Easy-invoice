@@ -17,8 +17,13 @@ export const DOCUMENT_PARSE_MAX_DURATION_SECONDS = Number(
 export const DOCUMENT_PARSE_CLIENT_TIMEOUT_MS =
   DOCUMENT_PARSE_MAX_DURATION_SECONDS * 1000;
 
+/** Text describe is faster than OCR, but still needs room for model latency. */
+export const TEXT_PARSE_MAX_DURATION_SECONDS = 180;
+export const TEXT_PARSE_CLIENT_TIMEOUT_MS = TEXT_PARSE_MAX_DURATION_SECONDS * 1000;
+
 /** Keep below route maxDuration to leave room for auth + upload handling. */
 const AI_DOCS_TIMEOUT_MS = (DOCUMENT_PARSE_MAX_DURATION_SECONDS - 30) * 1000;
+const TEXT_PARSE_TIMEOUT_MS = (TEXT_PARSE_MAX_DURATION_SECONDS - 15) * 1000;
 
 export type ParseInvoiceContext = {
   localeHint?: string;
@@ -87,8 +92,12 @@ export async function parseInvoiceFromText(
         reference_date: context.referenceDate,
         known_client_name: context.knownClientName,
       }),
+      signal: AbortSignal.timeout(TEXT_PARSE_TIMEOUT_MS),
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.name === "TimeoutError") {
+      throw new Error("AI describe timed out. Try a shorter description.");
+    }
     throw new Error(
       "Could not reach the AI docs service. Is it running on port 8000?",
     );
