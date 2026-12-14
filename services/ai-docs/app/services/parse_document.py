@@ -1,10 +1,6 @@
 from app.schemas import InvoiceDraft, ParseDocumentResponse, ParseInvoiceRequest
 from app.services.extract_document import ExtractedDocument, extract_document_content
-from app.services.parse_invoice import (
-    _normalize_draft,
-    parse_invoice_from_images,
-    parse_invoice_text,
-)
+from app.services.parse_invoice import parse_invoice_from_images, parse_invoice_text
 
 
 def _build_warnings(draft: InvoiceDraft, extraction_mode: str) -> list[str]:
@@ -71,7 +67,8 @@ def parse_document_file(
         known_client_name=known_client_name,
     )
 
-    draft = _normalize_draft(_parse_extracted_document(extracted, request))
+    # Text and vision parsers already normalize amounts, currency, and discounts.
+    draft = _parse_extracted_document(extracted, request)
 
     if extraction_mode == "lines_only" and known_client_name:
         draft = draft.model_copy(update={"client_name": known_client_name})

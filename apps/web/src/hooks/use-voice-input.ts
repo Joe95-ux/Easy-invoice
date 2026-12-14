@@ -188,10 +188,22 @@ export function useVoiceInput() {
         : "webm";
     formData.append("audio", audio, `recording.${extension}`);
 
-    const response = await fetch("/api/ai/transcribe", {
-      method: "POST",
-      body: formData,
-    });
+    let response: Response;
+    try {
+      response = await fetch("/api/ai/transcribe", {
+        method: "POST",
+        body: formData,
+        signal: AbortSignal.timeout(60_000),
+      });
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.name === "TimeoutError" || error.name === "AbortError")
+      ) {
+        throw new Error("Voice transcription timed out. Try a shorter recording.");
+      }
+      throw error;
+    }
 
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {

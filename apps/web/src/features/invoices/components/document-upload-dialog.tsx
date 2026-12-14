@@ -71,6 +71,8 @@ export function DocumentUploadDialog({
     try {
       await onConfirm(mode);
       onOpenChange(false);
+    } catch {
+      // The describe tab already toasts the extraction error.
     } finally {
       setLoading(false);
     }

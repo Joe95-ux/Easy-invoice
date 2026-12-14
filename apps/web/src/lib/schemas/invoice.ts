@@ -3,15 +3,39 @@ import { normalizeDraftDate } from "@/lib/draft-dates";
 import { customFieldValuesSchema } from "@/lib/schemas/custom-fields";
 import { appliedTaxesSchema } from "@/lib/schemas/tax-rates";
 
+function parseDraftNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value !== "string") return undefined;
+  const cleaned = value.trim().replace(/,/g, "").replace(/[^0-9.\-]/g, "");
+  if (!cleaned || cleaned === "-" || cleaned === "." || cleaned === "-.") return undefined;
+  const number = Number(cleaned);
+  return Number.isFinite(number) ? number : undefined;
+}
+
 const lineItemSchema = z.object({
-  description: z.string().min(1),
-  quantity: z.number().positive(),
-  unit_price: z.number().nonnegative(),
-  amount: z.number().nonnegative(),
+  description: z.preprocess((value) => {
+    if (typeof value === "string" && value.trim()) return value.trim();
+    return "Item";
+  }, z.string().min(1)),
+  quantity: z.preprocess((value) => {
+    const number = parseDraftNumber(value);
+    return number != null && number > 0 ? number : 1;
+  }, z.number().positive()),
+  unit_price: z.preprocess((value) => {
+    const number = parseDraftNumber(value);
+    return number != null && number > 0 ? number : 0;
+  }, z.number().nonnegative()),
+  amount: z.preprocess((value) => {
+    const number = parseDraftNumber(value);
+    return number != null && number > 0 ? number : 0;
+  }, z.number().nonnegative()),
 });
 
 const draftSectionSchema = z.object({
-  title: z.string().trim().max(120).default(""),
+  title: z.preprocess((value) => {
+    if (typeof value === "string") return value.trim().slice(0, 120);
+    return "";
+  }, z.string().max(120).default("")),
   items: z.array(lineItemSchema).min(1),
 });
 
@@ -44,13 +68,18 @@ const currencySchema = z.preprocess((value) => {
 }, z.string().length(3).default("USD"));
 
 const taxRateSchema = z.preprocess((value) => {
-  if (typeof value === "number" && value > 1) return Math.round((value / 100) * 10000) / 10000;
-  return value;
+  const number = parseDraftNumber(value);
+  if (number == null || number < 0) return 0;
+  if (number > 1) return Math.round((number / 100) * 10000) / 10000;
+  return number;
 }, z.number().min(0).max(1).default(0));
 
 export const invoiceDraftSchema = z
   .object({
-    client_name: z.string().min(1),
+    client_name: z.preprocess((value) => {
+      if (typeof value === "string" && value.trim()) return value.trim();
+      return "Client";
+    }, z.string().min(1)),
     client_email: optionalEmailSchema,
     client_phone: optionalTextSchema,
     client_address: optionalTextSchema,
@@ -59,12 +88,34 @@ export const invoiceDraftSchema = z
     due_date: draftDateSchema,
     notes: optionalTextSchema,
     tax_rate: taxRateSchema,
-    discount: z.number().min(0).default(0),
+    discount: z.preprocess((value) => {
+      const number = parseDraftNumber(value);
+      return number != null && number > 0 ? number : 0;
+    }, z.number().min(0).default(0)),
     /** Prefer sections when the job is partitioned (upstairs / downstairs, etc.). */
-    sections: z.array(draftSectionSchema).optional(),
-    line_items: z.array(lineItemSchema).optional(),
+    sections: z.preprocess((value) => {
+      if (value == null) return undefined;
+      if (!Array.isArray(value)) return value;
+      return value.filter((section) => {
+        if (!section || typeof section !== "object") return false;
+        const items = (section as { items?: unknown }).items;
+        return Array.isArray(items) && items.length > 0;
+      });
+    }, z.array(draftSectionSchema).optional()),
+    line_items: z.preprocess(
+      (value) => (value == null ? undefined : value),
+      z.array(lineItemSchema).optional(),
+    ),
     detected_language: optionalTextSchema,
-    confidence: z.number().min(0).max(1).optional().nullable(),
+    confidence: z.preprocess((value) => {
+      if (value == null || value === "") return null;
+      const number = parseDraftNumber(value);
+      if (number == null) return null;
+      if (number > 1 && number <= 100) return Math.round((number / 100) * 10000) / 10000;
+      if (number < 0) return 0;
+      if (number > 1) return 1;
+      return number;
+    }, z.number().min(0).max(1).optional().nullable()),
   })
   .transform((draft) => {
     const sections =

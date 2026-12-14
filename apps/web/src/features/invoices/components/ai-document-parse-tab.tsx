@@ -10,6 +10,7 @@ import {
   SquareIcon,
 } from "lucide-react";
 import { toast } from "sonner";
+import { ZodError } from "zod";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
@@ -121,7 +122,7 @@ export function AiDocumentParseTab({
   const labels = copy[variant];
   const displayText = isRecording ? liveText : aiText;
   const isWorking = parsing || parsingDocument;
-  const canSubmit = displayText.trim().length > 0 && !isWorking && !isBusy;
+  const canSubmit = displayText.trim().length >= 3 && !isWorking && !isBusy;
 
   const scrollTextareaToEnd = useCallback(() => {
     requestAnimationFrame(() => {
@@ -172,9 +173,13 @@ export function AiDocumentParseTab({
           : labels.success,
       );
     } catch (error) {
-      const message =
-        error instanceof Error && error.name === "TimeoutError"
-          ? "AI describe timed out. Try a shorter description."
+      const timedOut =
+        error instanceof Error &&
+        (error.name === "TimeoutError" || error.name === "AbortError");
+      const message = timedOut
+        ? "AI describe timed out. Try a shorter description."
+        : error instanceof ZodError
+          ? `AI returned an incomplete draft (${error.issues[0]?.message ?? "invalid"}). Try again.`
           : error instanceof Error
             ? error.message
             : "Could not parse that description. Try again or use the form.";
@@ -295,9 +300,13 @@ export function AiDocumentParseTab({
         );
       }
     } catch (error) {
-      const message =
-        error instanceof Error && error.name === "TimeoutError"
-          ? "Document extraction timed out. The first attempt in dev can be slow while routes compile — try again, or use a smaller PDF."
+      const timedOut =
+        error instanceof Error &&
+        (error.name === "TimeoutError" || error.name === "AbortError");
+      const message = timedOut
+        ? "Document extraction timed out. The first attempt in dev can be slow while routes compile — try again, or use a smaller PDF."
+        : error instanceof ZodError
+          ? `AI returned an incomplete draft (${error.issues[0]?.message ?? "invalid"}). Try again.`
           : error instanceof Error
             ? error.message
             : "Could not extract that document. Try another file or use the form.";

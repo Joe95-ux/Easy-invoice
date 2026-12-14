@@ -21,5 +21,5 @@ export function normalizeDraftDate(value: unknown): string | null | undefined {
   const parsed = new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) return null;
 
-  return parsed.toISOString().slice(0, 10);
+  return localIsoDate(parsed);
 }

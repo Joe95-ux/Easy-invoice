@@ -15,7 +15,10 @@ def transcribe_audio(audio_bytes: bytes, filename: str = "recording.webm") -> st
     if len(audio_bytes) > MAX_AUDIO_BYTES:
         raise ValueError("Audio file is too large (max 25 MB)")
 
-    client = OpenAI(api_key=settings.openai_api_key)
+    client = OpenAI(
+        api_key=settings.openai_api_key,
+        timeout=settings.openai_timeout_seconds,
+    )
     transcription = client.audio.transcriptions.create(
         model=settings.openai_whisper_model,
         file=(filename, audio_bytes),

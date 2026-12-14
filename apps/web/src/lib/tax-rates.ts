@@ -124,6 +124,21 @@ export function resolveAppliedTaxes(input: {
   ];
 }
 
+/** Apply an AI tax rate, preferring a matching enabled company tax name. */
+export function appliedTaxesFromAiRate(
+  rate: number,
+  companyTaxRates: CompanyTaxRate[] = [],
+): AppliedTax[] {
+  if (rate <= 0) return [];
+  const match = companyTaxRates.find(
+    (tax) => tax.enabled && Math.abs(tax.rate - rate) < 0.00005,
+  );
+  if (match) {
+    return [{ id: match.id, name: match.name, rate: match.rate }];
+  }
+  return resolveAppliedTaxes({ taxRate: rate });
+}
+
 export function primaryTaxRate(taxes: AppliedTax[]): number {
   if (taxes.length === 0) return 0;
   if (taxes.length === 1) return taxes[0]!.rate;

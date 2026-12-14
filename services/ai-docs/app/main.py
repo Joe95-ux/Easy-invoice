@@ -1,10 +1,12 @@
 import asyncio
+import json
 import logging
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from openai import APIError, AuthenticationError, RateLimitError
+from pydantic import ValidationError
 
 from app.config import settings
 from app.schemas import ParseInvoiceRequest, RenderPdfRequest
@@ -80,6 +82,21 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+def raise_parse_http(exc: BaseException) -> None:
+    message = str(exc).lower()
+    if "timeout" in message or "timed out" in message:
+        raise HTTPException(
+            status_code=504,
+            detail="AI describe timed out. Try a shorter description.",
+        ) from exc
+    if isinstance(exc, (ValidationError, json.JSONDecodeError, ValueError)):
+        raise HTTPException(
+            status_code=502,
+            detail="AI returned an invalid draft. Try again.",
+        ) from exc
+    raise_openai_http(exc)
+
+
 @app.post("/parse-invoice", dependencies=[Depends(verify_service_secret)])
 def parse_invoice(payload: ParseInvoiceRequest):
     try:
@@ -88,7 +105,7 @@ def parse_invoice(payload: ParseInvoiceRequest):
         raise
     except Exception as exc:
         try:
-            raise_openai_http(exc)
+            raise_parse_http(exc)
         except HTTPException:
             raise
         logger.exception("parse-invoice failed")
@@ -140,7 +157,7 @@ async def parse_document(
                 detail="Document extraction timed out. Try a smaller PDF or fewer pages.",
             ) from exc
         try:
-            raise_openai_http(exc)
+            raise_parse_http(exc)
         except HTTPException:
             raise
         logger.exception("parse-document failed")

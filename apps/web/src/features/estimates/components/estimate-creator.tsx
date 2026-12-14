@@ -64,6 +64,7 @@ import type { CustomFieldDefinition, CustomFieldValues } from "@/lib/schemas/cus
 import type { CompanyFxSettings, FxRateSource } from "@/lib/schemas/fx-settings";
 import type { AppliedTax, CompanyTaxRate } from "@/lib/schemas/tax-rates";
 import {
+  appliedTaxesFromAiRate,
   getDefaultTaxRate,
   primaryTaxRate,
   resolveAppliedTaxes,
@@ -401,7 +402,7 @@ export function EstimateCreator({
       setNotes(draft.notes ?? "");
       setCurrency(draft.currency ?? defaultCurrency);
       if ((draft.tax_rate ?? 0) > 0) {
-        setTaxes(resolveAppliedTaxes({ taxRate: draft.tax_rate ?? 0 }));
+        setTaxes(appliedTaxesFromAiRate(draft.tax_rate ?? 0, companyTaxRates));
       }
       setDiscountMode("amount");
       setDiscountValue(draft.discount ?? 0);
@@ -418,7 +419,7 @@ export function EstimateCreator({
         setNotes((current) => (current.trim() ? `${current.trim()}\n${draft.notes}` : draft.notes ?? ""));
       }
       if ((draft.tax_rate ?? 0) > 0) {
-        setTaxes(resolveAppliedTaxes({ taxRate: draft.tax_rate ?? 0 }));
+        setTaxes(appliedTaxesFromAiRate(draft.tax_rate ?? 0, companyTaxRates));
       }
       if ((draft.discount ?? 0) > 0) {
         setDiscountMode("amount");

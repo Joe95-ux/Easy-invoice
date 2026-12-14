@@ -21,6 +21,9 @@ export const DOCUMENT_PARSE_CLIENT_TIMEOUT_MS =
 export const TEXT_PARSE_MAX_DURATION_SECONDS = 180;
 export const TEXT_PARSE_CLIENT_TIMEOUT_MS = TEXT_PARSE_MAX_DURATION_SECONDS * 1000;
 
+export const TRANSCRIBE_MAX_DURATION_SECONDS = 60;
+export const TRANSCRIBE_CLIENT_TIMEOUT_MS = TRANSCRIBE_MAX_DURATION_SECONDS * 1000;
+
 /** Keep below route maxDuration to leave room for auth + upload handling. */
 const AI_DOCS_TIMEOUT_MS = (DOCUMENT_PARSE_MAX_DURATION_SECONDS - 30) * 1000;
 const TEXT_PARSE_TIMEOUT_MS = (TEXT_PARSE_MAX_DURATION_SECONDS - 15) * 1000;
@@ -56,9 +59,20 @@ async function readAiErrorMessage(response: Response, fallback: string): Promise
   return fallback;
 }
 
-function parseDraftOrThrow(data: unknown): InvoiceDraft {
+function rawCurrencyIsIso(data: unknown): boolean {
+  if (!data || typeof data !== "object" || !("currency" in data)) return false;
+  const value = (data as { currency?: unknown }).currency;
+  return typeof value === "string" && /^[A-Za-z]{3}$/.test(value.trim());
+}
+
+function parseDraftOrThrow(data: unknown, companyCurrency?: string): InvoiceDraft {
   try {
-    return invoiceDraftSchema.parse(data);
+    const draft = invoiceDraftSchema.parse(data);
+    const fallback = companyCurrency?.trim().toUpperCase();
+    if (fallback && /^[A-Z]{3}$/.test(fallback) && !rawCurrencyIsIso(data)) {
+      return { ...draft, currency: fallback };
+    }
+    return draft;
   } catch (error) {
     if (error instanceof ZodError) {
       const first = error.issues[0];
@@ -110,7 +124,7 @@ export async function parseInvoiceFromText(
   }
 
   const data = await response.json();
-  return parseDraftOrThrow(data);
+  return parseDraftOrThrow(data, context.companyCurrency);
 }
 
 export async function transcribeAudio(
@@ -120,24 +134,29 @@ export async function transcribeAudio(
   const formData = new FormData();
   formData.append("file", audio, filename);
 
-  const response = await fetch(`${AI_DOCS_URL}/transcribe`, {
-    method: "POST",
-    headers: {
-      "X-Service-Secret": AI_DOCS_SECRET,
-    },
-    body: formData,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${AI_DOCS_URL}/transcribe`, {
+      method: "POST",
+      headers: {
+        "X-Service-Secret": AI_DOCS_SECRET,
+      },
+      body: formData,
+      signal: AbortSignal.timeout((TRANSCRIBE_MAX_DURATION_SECONDS - 10) * 1000),
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "TimeoutError") {
+      throw new Error("Voice transcription timed out. Try a shorter recording.");
+    }
+    throw new Error(
+      "Could not reach the AI docs service. Is it running on port 8000?",
+    );
+  }
 
   if (!response.ok) {
-    let message = `Transcription failed (${response.status})`;
-    try {
-      const data = (await response.json()) as { detail?: string };
-      if (data.detail) message = data.detail;
-    } catch {
-      const text = await response.text();
-      if (text) message = text;
-    }
-    throw new Error(message);
+    throw new Error(
+      await readAiErrorMessage(response, `Transcription failed (${response.status})`),
+    );
   }
 
   const data = (await response.json()) as { text?: string };
@@ -193,7 +212,12 @@ export async function parseDocumentFromFile(
 
   const data = await response.json();
   try {
-    return parseDocumentResponseSchema.parse(data);
+    const parsed = parseDocumentResponseSchema.parse(data);
+    const fallback = context.companyCurrency?.trim().toUpperCase();
+    if (fallback && /^[A-Z]{3}$/.test(fallback) && !rawCurrencyIsIso(data)) {
+      return { ...parsed, currency: fallback };
+    }
+    return parsed;
   } catch (error) {
     if (error instanceof ZodError) {
       const first = error.issues[0];

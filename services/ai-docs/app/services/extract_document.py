@@ -96,7 +96,7 @@ def extract_document_content(
 
     if mime.startswith("text/") or lowered_name.endswith(".txt"):
         text = data.decode("utf-8", errors="replace").strip()
-        if len(text) < 10:
+        if len(text) < 3:
             raise ValueError("Text file does not contain enough content")
         return ExtractedDocument(method="plain_text", text=text)
 

@@ -2,6 +2,9 @@ import { NextResponse } from "next/server";
 import { transcribeAudio } from "@/lib/ai-docs";
 import { requireApiWriter } from "@/lib/api/validation";
 
+/** Must be a literal for Next.js route config. */
+export const maxDuration = 60;
+
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 
 export async function POST(request: Request) {
@@ -28,6 +31,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ text });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Transcription failed";
-    return NextResponse.json({ error: message }, { status: 502 });
+    const status = message.toLowerCase().includes("timed out") ? 504 : 502;
+    return NextResponse.json({ error: message }, { status });
   }
 }

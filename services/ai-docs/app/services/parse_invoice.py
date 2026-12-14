@@ -59,7 +59,7 @@ PRICING (critical — never invent money):
 - Preserve stated dollar amounts exactly (e.g. $650 stays 650).
 
 LINE ITEMS:
-- Parse pricing like "$300 x 2", "300 x 2", "$100 × 3" as unit_price and quantity respectively.
+- Parse pricing like "$300 x 2", "300 x 2", "$100 × 3", "$300 x 2 showers" as unit_price and quantity respectively. Never drop a stated unit price.
 - Inline prices like "change the drywall($650)" or "painting upstairs($2500)" mean one line with that unit_price (quantity 1 unless quantity is stated).
 - amount must equal quantity * unit_price for each line.
 - Use concise professional descriptions. Add location/scope when useful (e.g. living room, hallway).
@@ -88,7 +88,9 @@ DATES:
 - reference_date in context is today's date for resolving relative dates ("due in 14 days", "valid for 30 days").
 - due_date is always an ISO date (YYYY-MM-DD): for invoices it is the payment due date; for estimates/quotes it is the valid-until date.
 - If the user states a specific invoice/issue date, use it. Infer the year from reference_date when omitted.
+- Leave due_date null unless the source states a due date, payment terms, or a valid-until period. A job timeline such as "work done in 3 days" is not a payment due date.
 - Never return natural-language dates — only YYYY-MM-DD or null.
+- Never invent a default due date such as 14 days.
 
 NOTES:
 - Include timeline, materials, payment terms, partition explanations, and other conditions as professional English prose.
@@ -114,6 +116,15 @@ EXTRACTION MODES:
 """
 
 _PERCENT_HINT = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent)", re.IGNORECASE)
+
+_PRICE_QTY = re.compile(
+    r"(?:\$|€|£)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_HOURS_AT = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(?:hours?|hrs?)\s+(?:at|@)\s*(?:\$|€|£)?\s*(\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
 
 _ROLLUP_HINT = re.compile(
     r"\b("
@@ -174,6 +185,63 @@ def _amount_matches_contiguous_sum(target: float, amounts: list[float]) -> bool:
     return False
 
 
+def _stated_price_qty_pairs(source: str) -> list[tuple[float, float]]:
+    pairs: list[tuple[float, float]] = []
+    for price, qty in _PRICE_QTY.findall(source):
+        pairs.append((float(price.replace(",", "")), float(qty)))
+    for qty, price in _HOURS_AT.findall(source):
+        pairs.append((float(price), float(qty)))
+    return pairs
+
+
+def _recover_stated_prices(
+    items: list[LineItem],
+    source: str,
+    used: set[int] | None = None,
+) -> list[LineItem]:
+    """Fill unit prices the model dropped when the source states '$300 x 2'."""
+    pairs = _stated_price_qty_pairs(source)
+    if not pairs:
+        return items
+
+    used = used if used is not None else set()
+    recovered: list[LineItem] = []
+    for item in items:
+        if item.unit_price > 0:
+            for index, (price, qty) in enumerate(pairs):
+                if index in used:
+                    continue
+                if abs(item.quantity - qty) < 0.001 and abs(item.unit_price - price) < 0.02:
+                    used.add(index)
+                    break
+            recovered.append(item)
+            continue
+
+        match: int | None = None
+        for index, (price, qty) in enumerate(pairs):
+            if index in used:
+                continue
+            if abs(item.quantity - qty) < 0.001:
+                match = index
+                break
+        if match is None:
+            recovered.append(item)
+            continue
+
+        used.add(match)
+        price, qty = pairs[match]
+        recovered.append(
+            item.model_copy(
+                update={
+                    "quantity": qty,
+                    "unit_price": price,
+                    "amount": round(qty * price, 2),
+                }
+            )
+        )
+    return recovered
+
+
 def _drop_section_rollups(items: list[LineItem]) -> list[LineItem]:
     """Remove summary/workmanship lines that duplicate priced breakdown totals."""
     if len(items) < 3:
@@ -206,16 +274,31 @@ def _normalize_currency(value: str | None, fallback: str | None) -> str:
     return "USD"
 
 
+def _decimal_places(value: float) -> int:
+    text = f"{value:.10f}".rstrip("0")
+    if "." not in text:
+        return 0
+    return len(text.split(".", 1)[1])
+
+
 def _normalize_discount(discount: float, subtotal: float, source: str) -> float:
-    if subtotal <= 0 or discount <= 0:
+    if discount <= 0:
+        return 0
+    if subtotal <= 0:
         return discount
-    # Model sometimes returns 0.075 for 7.5%.
-    if 0 < discount < 1:
-        return round(subtotal * discount, 2)
-    # Model sometimes returns 7.5 for "7.5%" instead of a dollar amount.
+
     percents = [float(match) for match in _PERCENT_HINT.findall(source)]
-    if discount > 1 and any(abs(discount - percent) < 0.001 for percent in percents):
-        return round(subtotal * (discount / 100), 2)
+    for percent in percents:
+        if percent <= 0:
+            continue
+        rate = percent / 100
+        # Model returned the percent number (7.5) or the rate (0.075).
+        if abs(discount - percent) < 0.001 or abs(discount - rate) < 0.00015:
+            return round(subtotal * rate, 2)
+
+    # Rates like 0.075 are not typical money amounts; $0.50 stays a dollar discount.
+    if 0 < discount < 1 and _decimal_places(discount) > 2:
+        return round(subtotal * discount, 2)
     return discount
 
 
@@ -228,12 +311,14 @@ def _normalize_draft(
     company_name: str | None = None,
 ) -> InvoiceDraft:
     sections: list[DraftSection] = []
+    used_price_pairs: set[int] = set()
     for section in draft.sections:
         items: list[LineItem] = []
         for item in section.items:
             quantity = item.quantity if item.quantity > 0 else 1
             amount = round(quantity * item.unit_price, 2)
             items.append(item.model_copy(update={"quantity": quantity, "amount": amount}))
+        items = _recover_stated_prices(items, source, used_price_pairs)
         items = _drop_section_rollups(items)
         if items:
             sections.append(section.model_copy(update={"items": items}))
@@ -247,12 +332,16 @@ def _normalize_draft(
                     update={"quantity": quantity, "amount": round(quantity * item.unit_price, 2)},
                 )
             )
+        items = _recover_stated_prices(items, source, used_price_pairs)
         items = _drop_section_rollups(items)
         sections = [DraftSection(title="", items=items)]
 
     line_items = [item for section in sections for item in section.items]
     subtotal = round(sum(item.amount for item in line_items), 2)
-    discount = _normalize_discount(draft.discount, subtotal, source)
+    discount_source = "\n".join(
+        part for part in (source, draft.notes or "") if part
+    )
+    discount = _normalize_discount(draft.discount, subtotal, discount_source)
 
     client_name = (draft.client_name or "").strip()
     company = (company_name or "").strip()
