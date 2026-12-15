@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { minutesToHours } from "@/lib/time-tracking/format";
+import { invoiceFromTimeUrl } from "@/lib/time-tracking/invoice-from-time";
 
 export type UnbilledTimeStats = {
   entryCount: number;
@@ -91,12 +92,6 @@ export async function getUnbilledTimePreviews(
     const hours = minutesToHours(entry.durationMinutes);
     const rate = Number(entry.hourlyRate);
     const value = Math.round(hours * rate * 100) / 100;
-    const params = new URLSearchParams({
-      addTime: "1",
-      timeEntryIds: entry.id,
-    });
-    if (entry.clientId) params.set("clientId", entry.clientId);
-
     return {
       id: entry.id,
       description: entry.description || "Time entry",
@@ -105,7 +100,12 @@ export async function getUnbilledTimePreviews(
       value,
       clientId: entry.clientId,
       clientName: entry.client?.name ?? null,
-      invoiceHref: entry.clientId ? `/invoices/new?${params.toString()}` : null,
+      invoiceHref: entry.clientId
+        ? invoiceFromTimeUrl({
+            clientId: entry.clientId,
+            timeEntryIds: [entry.id],
+          })
+        : null,
     };
   });
 }

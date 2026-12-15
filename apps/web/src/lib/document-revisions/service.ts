@@ -405,7 +405,7 @@ async function applyInvoiceSnapshot(
         sortOrder: item.sortOrder,
         timeEntryIds: item.timeEntryIds,
       })),
-    ).catch(() => undefined);
+    );
   }
 }
 

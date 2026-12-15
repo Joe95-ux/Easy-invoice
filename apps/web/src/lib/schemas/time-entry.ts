@@ -10,7 +10,8 @@ export const timeEntrySchema = z.object({
   description: z.string().min(1, "Description is required"),
   date: z.string().min(1, "Date is required"),
   hours: z.number().positive("Hours must be greater than zero").max(24 * 7),
-  hourlyRate: z.number().nonnegative(),
+  /** Omit or null to fall back to client/company default. Explicit 0 is kept. */
+  hourlyRate: z.number().nonnegative().optional().nullable(),
   billable: z.boolean().default(true),
 });
 

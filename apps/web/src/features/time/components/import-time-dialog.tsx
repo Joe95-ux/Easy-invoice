@@ -27,6 +27,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { ClientListItem } from "@/lib/clients";
+import { localIsoDate } from "@/lib/draft-dates";
 
 type ImportTimeDialogProps = {
   open: boolean;
@@ -47,9 +48,9 @@ export function ImportTimeDialog({
   const [startDate, setStartDate] = useState(() => {
     const date = new Date();
     date.setDate(date.getDate() - 30);
-    return date.toISOString().slice(0, 10);
+    return localIsoDate(date);
   });
-  const [endDate, setEndDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [endDate, setEndDate] = useState(() => localIsoDate());
   const [clientId, setClientId] = useState("");
   const [matchClientsByProject, setMatchClientsByProject] = useState(true);
   const [fallbackHourlyRate, setFallbackHourlyRate] = useState(

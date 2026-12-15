@@ -126,6 +126,14 @@ export async function refreshInvoicePaymentStatus(invoiceId: string, companyId: 
     await resolveFollowUpsForInvoice(companyId, invoiceId).catch(() => undefined);
   }
 
+  // Fully credited/voided invoices should free linked hours and expenses.
+  if (nextStatus === "CREDITED" && invoice.status !== "CREDITED") {
+    const { releaseTimeEntriesForInvoice } = await import("@/lib/time-tracking/service");
+    const { releaseProjectExpensesForInvoice } = await import("@/lib/project-expenses");
+    await releaseTimeEntriesForInvoice(invoiceId);
+    await releaseProjectExpensesForInvoice(invoiceId);
+  }
+
   return updated;
 }
 

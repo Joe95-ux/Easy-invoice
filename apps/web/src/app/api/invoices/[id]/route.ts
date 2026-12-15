@@ -241,24 +241,24 @@ export async function PATCH(request: Request, context: RouteContext) {
       })),
     });
 
-    if (existing.status === "DRAFT") {
-      await linkTimeEntriesToInvoice(
-        member.companyId,
-        id,
-        data.lineItems.map((item, index) => ({
-          sortOrder: item.sortOrder ?? index,
-          timeEntryIds: item.timeEntryIds,
-        })),
-      );
-      await linkProjectExpensesToInvoice(
-        member.companyId,
-        id,
-        data.lineItems.map((item, index) => ({
-          sortOrder: item.sortOrder ?? index,
-          expenseIds: item.expenseIds,
-        })),
-      );
-    }
+    // Always re-link after release. Skipping this for sent invoices left hours
+    // marked unbilled while still appearing on the invoice.
+    await linkTimeEntriesToInvoice(
+      member.companyId,
+      id,
+      data.lineItems.map((item, index) => ({
+        sortOrder: item.sortOrder ?? index,
+        timeEntryIds: item.timeEntryIds,
+      })),
+    );
+    await linkProjectExpensesToInvoice(
+      member.companyId,
+      id,
+      data.lineItems.map((item, index) => ({
+        sortOrder: item.sortOrder ?? index,
+        expenseIds: item.expenseIds,
+      })),
+    );
   }
 
   const nextTotal =
@@ -372,6 +372,14 @@ export async function PATCH(request: Request, context: RouteContext) {
   if (data.status === "PAID" && existing.status !== "PAID") {
     const { resolveFollowUpsForInvoice } = await import("@/lib/follow-ups/service");
     await resolveFollowUpsForInvoice(member.companyId, id).catch(() => undefined);
+  }
+
+  if (
+    (data.status === "CANCELLED" || data.status === "CREDITED") &&
+    existing.status !== data.status
+  ) {
+    await releaseTimeEntriesForInvoice(id);
+    await releaseProjectExpensesForInvoice(id);
   }
 
   return NextResponse.json({ invoice: refreshed });

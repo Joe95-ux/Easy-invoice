@@ -1,4 +1,6 @@
+import { Prisma } from "@easy-invoice/db";
 import { prisma } from "@/lib/db";
+import { localIsoDate } from "@/lib/draft-dates";
 import type { StartTimeTimerInput, UpdateTimeTimerInput } from "@/lib/schemas/time-timer";
 import { hoursToMinutes, minutesToHours, roundElapsedMinutes } from "@/lib/time-tracking/format";
 import { resolveHourlyRate } from "@/lib/time-tracking/resolve-hourly-rate";
@@ -22,6 +24,10 @@ async function resolveTimerProject(
     select: { id: true, clientId: true },
   });
   if (!project) throw new Error("Project not found");
+
+  if (clientId && project.clientId && project.clientId !== clientId) {
+    throw new Error("Selected project belongs to a different client");
+  }
 
   return {
     projectId: project.id,
@@ -51,9 +57,12 @@ export async function startActiveTimer(
   if (resolved.clientId) {
     const client = await prisma.client.findFirst({
       where: { id: resolved.clientId, companyId },
-      select: { id: true },
+      select: { id: true, archivedAt: true },
     });
     if (!client) throw new Error("Client not found");
+    if (client.archivedAt) {
+      throw new Error("This client is archived. Restore them before starting a timer.");
+    }
   }
 
   const hourlyRate = await resolveHourlyRate(companyId, {
@@ -61,19 +70,26 @@ export async function startActiveTimer(
     explicitRate: input.hourlyRate,
   });
 
-  return prisma.activeTimeTimer.create({
-    data: {
-      companyId,
-      memberId,
-      clientId: resolved.clientId,
-      projectId: resolved.projectId,
-      description: input.description.trim(),
-      startedAt: new Date(),
-      billable: input.billable,
-      hourlyRate,
-    },
-    include: timerInclude,
-  });
+  try {
+    return await prisma.activeTimeTimer.create({
+      data: {
+        companyId,
+        memberId,
+        clientId: resolved.clientId,
+        projectId: resolved.projectId,
+        description: input.description.trim(),
+        startedAt: new Date(),
+        billable: input.billable,
+        hourlyRate,
+      },
+      include: timerInclude,
+    });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      throw new Error("A timer is already running");
+    }
+    throw error;
+  }
 }
 
 export async function updateActiveTimer(
@@ -93,9 +109,12 @@ export async function updateActiveTimer(
   if (resolved.clientId) {
     const client = await prisma.client.findFirst({
       where: { id: resolved.clientId, companyId },
-      select: { id: true },
+      select: { id: true, archivedAt: true },
     });
     if (!client) throw new Error("Client not found");
+    if (client.archivedAt) {
+      throw new Error("This client is archived. Restore them before updating the timer.");
+    }
   }
 
   return prisma.activeTimeTimer.update({
@@ -135,7 +154,7 @@ export async function stopActiveTimerAndLogEntry(
 
   const durationMinutes = elapsedMinutesFromStart(timer.startedAt, roundToMinutes);
   const hours = minutesToHours(durationMinutes);
-  const date = timer.startedAt.toISOString().slice(0, 10);
+  const date = localIsoDate(timer.startedAt);
 
   const entry = await prisma.$transaction(async (tx) => {
     const created = await tx.timeEntry.create({

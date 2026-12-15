@@ -5,12 +5,12 @@ type ResolveHourlyRateInput = {
   explicitRate?: number | null;
 };
 
-/** Client rate → company default → 0. Explicit positive rate always wins. */
+/** Client rate → company default → 0. An explicit rate (including 0) always wins. */
 export async function resolveHourlyRate(
   companyId: string,
   input: ResolveHourlyRateInput,
 ): Promise<number> {
-  if (input.explicitRate != null && input.explicitRate > 0) {
+  if (input.explicitRate != null) {
     return input.explicitRate;
   }
 
@@ -48,7 +48,7 @@ export function resolveHourlyRateFromDefaults(
     companyDefaultHourlyRate?: number | null;
   },
 ): number {
-  if (options.explicitRate != null && options.explicitRate > 0) {
+  if (options.explicitRate != null) {
     return options.explicitRate;
   }
   if (options.clientDefaultHourlyRate != null && options.clientDefaultHourlyRate > 0) {

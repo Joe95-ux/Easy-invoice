@@ -907,6 +907,7 @@ export function EstimateCreator({
       clientName={clientName || clients.find((c) => c.id === selectedClientId)?.name || "Client"}
       currency={currency}
       projectId={projectId || undefined}
+      documentKind="estimate"
       onAdd={handleAddFromTime}
       initialSelectedIds={
         preselectedTimeEntryIds.length > 0 ? preselectedTimeEntryIds : undefined

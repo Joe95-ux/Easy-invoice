@@ -24,7 +24,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { LineItemInput } from "@/features/invoices/components/invoice-line-items";
-import { formatMoney } from "@/lib/invoices";
+import { formatDate, formatMoney } from "@/lib/invoices";
 import type { TimeGroupMode } from "@/lib/schemas/time-entry";
 import {
   fetchUnbilledTimeEntries,
@@ -49,6 +49,8 @@ type AddUnbilledTimeDialogProps = {
   projectId?: string;
   onAdd: (items: LineItemInput[]) => boolean;
   initialSelectedIds?: string[];
+  /** Defaults to invoice copy. */
+  documentKind?: "invoice" | "estimate";
 };
 
 export function AddUnbilledTimeDialog({
@@ -60,6 +62,7 @@ export function AddUnbilledTimeDialog({
   projectId,
   onAdd,
   initialSelectedIds,
+  documentKind = "invoice",
 }: AddUnbilledTimeDialogProps) {
   const [loading, setLoading] = useState(false);
   const [entries, setEntries] = useState<UnbilledTimeEntry[]>([]);
@@ -213,7 +216,7 @@ export function AddUnbilledTimeDialog({
                       <Badge variant="secondary">{formatDuration(entry.durationMinutes)}</Badge>
                     </div>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      {new Date(entry.date).toLocaleDateString()} ·{" "}
+                      {formatDate(entry.date)} ·{" "}
                       {formatMoney(entry.hourlyRate, currency)}/hr
                     </p>
                   </div>
@@ -245,7 +248,7 @@ export function AddUnbilledTimeDialog({
             Cancel
           </Button>
           <Button onClick={handleAdd} disabled={loading || previewLines.length === 0}>
-            Add to invoice
+            {documentKind === "estimate" ? "Add to estimate" : "Add to invoice"}
           </Button>
         </DialogFooter>
       </DialogContent>

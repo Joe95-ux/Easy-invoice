@@ -162,7 +162,7 @@ export async function linkProjectExpensesToInvoice(
   }
 
   const now = new Date();
-  await prisma.projectExpense.updateMany({
+  const result = await prisma.projectExpense.updateMany({
     where: {
       id: { in: allExpenseIds },
       companyId,
@@ -174,6 +174,10 @@ export async function linkProjectExpensesToInvoice(
       ...(invoice.clientId ? { clientId: invoice.clientId } : {}),
     },
   });
+
+  if (result.count !== allExpenseIds.length) {
+    throw new Error("One or more expenses are no longer available to bill");
+  }
 }
 
 export async function releaseProjectExpensesForInvoice(invoiceId: string) {

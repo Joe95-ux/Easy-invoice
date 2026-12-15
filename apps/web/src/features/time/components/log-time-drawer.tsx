@@ -19,6 +19,7 @@ import { SearchableSelect } from "@/components/forms/searchable-select";
 import { Switch } from "@/components/ui/switch";
 import { DatePicker } from "@/components/forms/date-picker";
 import type { ClientListItem } from "@/lib/clients";
+import { localIsoDate } from "@/lib/draft-dates";
 import { RecentDescriptionsField } from "@/features/time/components/recent-descriptions-field";
 import { invoiceFromTimeUrl } from "@/lib/time-tracking/invoice-from-time";
 import { resolveHourlyRateFromDefaults } from "@/lib/time-tracking/resolve-hourly-rate";
@@ -72,7 +73,7 @@ export function LogTimeDrawer({
   const [addNewClient, setAddNewClient] = useState(false);
   const [newClientName, setNewClientName] = useState("");
   const [description, setDescription] = useState(entry?.description ?? "");
-  const [date, setDate] = useState(entry?.date.slice(0, 10) ?? new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(entry?.date.slice(0, 10) ?? localIsoDate());
   const [hours, setHours] = useState(entry?.hours?.toString() ?? "1");
   const [hourlyRate, setHourlyRate] = useState(
     entry?.hourlyRate?.toString() ?? (defaultHourlyRate ? String(defaultHourlyRate) : ""),
@@ -128,7 +129,7 @@ export function LogTimeDrawer({
     setAddNewClient(false);
     setNewClientName("");
     setDescription(entry?.description ?? "");
-    setDate(entry?.date.slice(0, 10) ?? new Date().toISOString().slice(0, 10));
+    setDate(entry?.date.slice(0, 10) ?? localIsoDate());
     setHours(entry?.hours?.toString() ?? "1");
     setHourlyRate(entry?.hourlyRate?.toString() ?? rateForClient(nextClientId));
     setBillable(entry?.billable ?? true);
@@ -144,7 +145,8 @@ export function LogTimeDrawer({
 
   async function handleSubmit() {
     const parsedHours = Number(hours);
-    const parsedRate = Number(hourlyRate);
+    const rateText = hourlyRate.trim();
+    const parsedRate = rateText ? Number(rateText) : null;
 
     if (!description.trim()) {
       toast.error("Add a description for this time entry");
@@ -154,7 +156,7 @@ export function LogTimeDrawer({
       toast.error("Enter valid hours");
       return;
     }
-    if (!Number.isFinite(parsedRate) || parsedRate < 0) {
+    if (parsedRate != null && (!Number.isFinite(parsedRate) || parsedRate < 0)) {
       toast.error("Enter a valid hourly rate");
       return;
     }
