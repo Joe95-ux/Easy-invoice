@@ -194,6 +194,7 @@ export function TimePageContent({
   const { openStartTimer, timer, toggleActiveTimer } = useTimeTimer();
   const [isInvoicing, startInvoicing] = useTransition();
   const invoicingToastRef = useRef<string | number | null>(null);
+  const invoicingTargetRef = useRef<"invoice" | "estimate">("invoice");
   const [filter, setFilter] = useState<"all" | "unbilled">("all");
   const [clientFilter, setClientFilter] = useState("all");
   const [dateFrom, setDateFrom] = useState("");
@@ -277,7 +278,9 @@ export function TimePageContent({
   useEffect(() => {
     if (isInvoicing) {
       if (!invoicingToastRef.current) {
-        invoicingToastRef.current = toast.loading("Opening invoice…");
+        invoicingToastRef.current = toast.loading(
+          invoicingTargetRef.current === "estimate" ? "Opening estimate…" : "Opening invoice…",
+        );
       }
       return;
     }
@@ -290,15 +293,20 @@ export function TimePageContent({
 
   function resolveSharedProjectId(timeEntryIds: string[]) {
     const matched = initialEntries.filter((entry) => timeEntryIds.includes(entry.id));
-    const projectIds = [
-      ...new Set(matched.map((entry) => entry.projectId).filter(Boolean)),
-    ] as string[];
-    return projectIds.length === 1 ? projectIds[0] : undefined;
+    if (matched.length === 0) return undefined;
+    // Only attach projectId when every selected entry belongs to that same project;
+    // otherwise entries with no project would be filtered out on load.
+    const firstProjectId = matched[0]?.projectId ?? null;
+    if (!firstProjectId) return undefined;
+    return matched.every((entry) => entry.projectId === firstProjectId)
+      ? firstProjectId
+      : undefined;
   }
 
   function handleInvoiceFromTime(clientId: string, timeEntryIds: string[]) {
     if (isInvoicing) return;
     const projectId = resolveSharedProjectId(timeEntryIds);
+    invoicingTargetRef.current = "invoice";
 
     startInvoicing(() => {
       router.push(invoiceFromTimeUrl({ clientId, timeEntryIds, projectId }));
@@ -308,6 +316,7 @@ export function TimePageContent({
   function handleEstimateFromTime(clientId: string, timeEntryIds: string[]) {
     if (isInvoicing) return;
     const projectId = resolveSharedProjectId(timeEntryIds);
+    invoicingTargetRef.current = "estimate";
 
     startInvoicing(() => {
       router.push(estimateFromTimeUrl({ clientId, timeEntryIds, projectId }));

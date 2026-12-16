@@ -18,7 +18,10 @@ import {
   type InvoiceListSortKey,
 } from "@/lib/invoice-service";
 import { exchangeRateMetaPersistFields } from "@/lib/fx-meta";
-import { linkTimeEntriesToInvoice } from "@/lib/time-tracking/service";
+import {
+  linkTimeEntriesToInvoice,
+  releaseTimeEntriesForInvoice,
+} from "@/lib/time-tracking/service";
 import {
   linkProjectExpensesToInvoice,
 } from "@/lib/project-expenses";
@@ -227,6 +230,7 @@ export async function POST(request: Request) {
         expenseIds: item.expenseIds,
       })),
     ).catch(async (error) => {
+      await releaseTimeEntriesForInvoice(invoice.id);
       await prisma.invoice.delete({ where: { id: invoice.id } });
       throw error;
     });
@@ -252,6 +256,13 @@ export async function POST(request: Request) {
   } catch (error) {
     if (isUniqueConstraintError(error)) {
       return NextResponse.json({ error: "Invoice number conflict, please retry" }, { status: 409 });
+    }
+    if (
+      error instanceof Error &&
+      (error.message.includes("no longer available to bill") ||
+        error.message.includes("cannot be billed on this invoice"))
+    ) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
     }
     throw error;
   }

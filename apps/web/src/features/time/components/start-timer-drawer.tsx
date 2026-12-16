@@ -150,7 +150,7 @@ export function StartTimerDrawer({
 
       await startTimer({
         clientId: resolvedClientId,
-        projectId: projectId || null,
+        projectId: addNewClient ? null : projectId || null,
         description: description.trim(),
         ...(parsedRate != null ? { hourlyRate: parsedRate } : {}),
         billable,

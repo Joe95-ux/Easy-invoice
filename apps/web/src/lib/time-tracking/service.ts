@@ -83,6 +83,14 @@ async function resolveClientAndProject(
   return { clientId, projectId };
 }
 
+function parseCalendarDate(value: string): Date {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    throw new Error("Invalid date");
+  }
+  return date;
+}
+
 export async function createTimeEntry(
   companyId: string,
   memberId: string,
@@ -102,7 +110,7 @@ export async function createTimeEntry(
       clientId,
       projectId,
       description: input.description.trim(),
-      date: new Date(input.date),
+      date: parseCalendarDate(input.date),
       durationMinutes: hoursToMinutes(input.hours),
       hourlyRate,
       billable: input.billable,
@@ -141,15 +149,23 @@ export async function updateTimeEntry(
     projectId: nextProjectId,
   });
 
+  let resolvedRate: number | undefined;
+  if (input.hourlyRate !== undefined) {
+    resolvedRate =
+      input.hourlyRate === null
+        ? await resolveHourlyRate(companyId, { clientId, explicitRate: null })
+        : input.hourlyRate;
+  }
+
   return prisma.timeEntry.update({
     where: { id: entryId },
     data: {
       clientId,
       projectId,
       ...(input.description !== undefined && { description: input.description.trim() }),
-      ...(input.date !== undefined && { date: new Date(input.date) }),
+      ...(input.date !== undefined && { date: parseCalendarDate(input.date) }),
       ...(input.hours !== undefined && { durationMinutes: hoursToMinutes(input.hours) }),
-      ...(input.hourlyRate !== undefined && { hourlyRate: input.hourlyRate }),
+      ...(resolvedRate !== undefined && { hourlyRate: resolvedRate }),
       ...(input.billable !== undefined && { billable: input.billable }),
     },
     include: {

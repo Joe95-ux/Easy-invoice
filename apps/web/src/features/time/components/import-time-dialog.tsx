@@ -65,6 +65,23 @@ export function ImportTimeDialog({
       toast.error("Enter your API key");
       return;
     }
+    if (!startDate || !endDate) {
+      toast.error("Select both a start date and an end date");
+      return;
+    }
+    if (startDate > endDate) {
+      toast.error("Start date must be on or before end date");
+      return;
+    }
+    const rateText = fallbackHourlyRate.trim();
+    const parsedFallbackRate = rateText ? Number(rateText) : undefined;
+    if (
+      parsedFallbackRate != null &&
+      (!Number.isFinite(parsedFallbackRate) || parsedFallbackRate < 0)
+    ) {
+      toast.error("Enter a valid fallback hourly rate");
+      return;
+    }
 
     setImporting(true);
     try {
@@ -78,7 +95,7 @@ export function ImportTimeDialog({
           endDate,
           clientId: clientId || null,
           matchClientsByProject,
-          fallbackHourlyRate: fallbackHourlyRate ? Number(fallbackHourlyRate) : undefined,
+          ...(parsedFallbackRate != null ? { fallbackHourlyRate: parsedFallbackRate } : {}),
         }),
       });
       const body = await response.json();

@@ -241,24 +241,35 @@ export async function PATCH(request: Request, context: RouteContext) {
       })),
     });
 
-    // Always re-link after release. Skipping this for sent invoices left hours
-    // marked unbilled while still appearing on the invoice.
-    await linkTimeEntriesToInvoice(
-      member.companyId,
-      id,
-      data.lineItems.map((item, index) => ({
-        sortOrder: item.sortOrder ?? index,
-        timeEntryIds: item.timeEntryIds,
-      })),
-    );
-    await linkProjectExpensesToInvoice(
-      member.companyId,
-      id,
-      data.lineItems.map((item, index) => ({
-        sortOrder: item.sortOrder ?? index,
-        expenseIds: item.expenseIds,
-      })),
-    );
+    // Always re-link after release unless the invoice is cancelled/credited.
+    // Skipping this for sent invoices previously left hours unbilled while still on the invoice.
+    const nextStatus = data.status ?? existing.status;
+    if (nextStatus !== "CANCELLED" && nextStatus !== "CREDITED") {
+      try {
+        await linkTimeEntriesToInvoice(
+          member.companyId,
+          id,
+          data.lineItems.map((item, index) => ({
+            sortOrder: item.sortOrder ?? index,
+            timeEntryIds: item.timeEntryIds,
+          })),
+        );
+        await linkProjectExpensesToInvoice(
+          member.companyId,
+          id,
+          data.lineItems.map((item, index) => ({
+            sortOrder: item.sortOrder ?? index,
+            expenseIds: item.expenseIds,
+          })),
+        );
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "One or more time entries or expenses could not be linked";
+        return NextResponse.json({ error: message }, { status: 409 });
+      }
+    }
   }
 
   const nextTotal =

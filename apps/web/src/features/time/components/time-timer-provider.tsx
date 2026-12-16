@@ -191,6 +191,7 @@ export function TimeTimerProvider({
 
       const entry = body.entry as {
         clientId: string | null;
+        projectId?: string | null;
         billable: boolean;
       };
 
@@ -199,7 +200,13 @@ export function TimeTimerProvider({
           action: {
             label: "Create invoice",
             onClick: () =>
-              router.push(invoiceFromTimeUrl({ clientId: entry.clientId!, openPicker: true })),
+              router.push(
+                invoiceFromTimeUrl({
+                  clientId: entry.clientId!,
+                  openPicker: true,
+                  projectId: entry.projectId || undefined,
+                }),
+              ),
           },
         });
       } else {

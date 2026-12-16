@@ -71,6 +71,10 @@ import {
 } from "@/lib/tax-rates";
 import { throwIfApiError, toastApiError } from "@/lib/billing/plan-api-error";
 import type { TemplateSummary } from "@/lib/templates";
+import {
+  fetchUnbilledTimeEntries,
+  timeEntriesToLineItems,
+} from "@/lib/time-tracking/fetch-unbilled";
 
 const BASE_STEPS: FormStep[] = [
   { id: "template", title: "Template", description: "Pick a design for this estimate." },
@@ -382,9 +386,44 @@ export function EstimateCreator({
   }, [isEditing, autoOpenTimeDialog, selectedClientId, itemsStepIndex]);
 
   useEffect(() => {
-    if (isEditing || !preselectedTimeIdsKey || !selectedClientId || itemsStepIndex < 0) return;
-    setStep(itemsStepIndex);
-  }, [isEditing, preselectedTimeIdsKey, selectedClientId, itemsStepIndex]);
+    if (isEditing || !preselectedTimeIdsKey || itemsStepIndex < 0) return;
+
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const entries = await fetchUnbilledTimeEntries({
+          ids: preselectedTimeIdsKey.split(",").filter(Boolean),
+          projectId: projectId || undefined,
+          clientId: selectedClientId || undefined,
+        });
+        if (cancelled || entries.length === 0) return;
+
+        const items = timeEntriesToLineItems(entries, "per_task");
+        setSections((current) => {
+          const usedIds = new Set(
+            current.flatMap((section) =>
+              section.items.flatMap((item) => item.timeEntryIds ?? []),
+            ),
+          );
+          const freshItems = items.filter(
+            (item) => !item.timeEntryIds?.some((id) => usedIds.has(id)),
+          );
+          if (freshItems.length === 0) return current;
+          return appendItemsToLastSection(current, freshItems);
+        });
+        setStep(itemsStepIndex);
+      } catch (error) {
+        if (!cancelled) {
+          toast.error(error instanceof Error ? error.message : "Could not load time entries");
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isEditing, preselectedTimeIdsKey, itemsStepIndex, projectId, selectedClientId]);
 
   function applyDraft(draft: InvoiceDraft, meta?: AiApplyMeta) {
     const linesOnly = meta?.extraction_mode === "lines_only";

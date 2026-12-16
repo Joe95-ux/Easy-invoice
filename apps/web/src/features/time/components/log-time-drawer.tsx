@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -82,6 +82,8 @@ export function LogTimeDrawer({
   const [saving, setSaving] = useState(false);
   // Popups must portal inside the drawer so Vaul's focus trap keeps them usable.
   const [popupContainer, setPopupContainer] = useState<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const lastEntryIdRef = useRef<string | null>(null);
 
   function rateForClient(selectedClientId: string) {
     const client = clients.find((item) => item.id === selectedClientId);
@@ -121,7 +123,16 @@ export function LogTimeDrawer({
   }
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const entryId = entry?.id ?? null;
+    // Only initialize when opening or switching entries — avoid wiping user edits on parent re-renders.
+    if (wasOpenRef.current && lastEntryIdRef.current === entryId) return;
+    wasOpenRef.current = true;
+    lastEntryIdRef.current = entryId;
+
     const nextClientId = entry?.clientId ?? initialClientId ?? "";
     const nextProjectId = entry?.projectId ?? initialProjectId ?? "";
     setClientId(nextClientId);
@@ -152,6 +163,10 @@ export function LogTimeDrawer({
       toast.error("Add a description for this time entry");
       return;
     }
+    if (!date) {
+      toast.error("Select a date for this time entry");
+      return;
+    }
     if (!Number.isFinite(parsedHours) || parsedHours <= 0) {
       toast.error("Enter valid hours");
       return;
@@ -180,13 +195,14 @@ export function LogTimeDrawer({
         resolvedClientId = clientBody.client.id;
       }
 
+      const resolvedProjectId = addNewClient ? null : projectId || null;
       const url = isEditing ? `/api/time-entries/${entry!.id}` : "/api/time-entries";
       const response = await fetch(url, {
         method: isEditing ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientId: resolvedClientId,
-          projectId: projectId || null,
+          projectId: resolvedProjectId,
           description: description.trim(),
           date,
           hours: parsedHours,
@@ -210,7 +226,7 @@ export function LogTimeDrawer({
                 invoiceFromTimeUrl({
                   clientId: invoiceClientId,
                   openPicker: true,
-                  projectId: projectId || undefined,
+                  projectId: resolvedProjectId || undefined,
                 }),
               ),
           },

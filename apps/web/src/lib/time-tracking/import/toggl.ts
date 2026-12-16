@@ -52,7 +52,7 @@ export async function fetchTogglTimeEntries(
       externalId: String(entry.id),
       description: entry.description?.trim() || "Toggl time entry",
       date: entry.start.slice(0, 10),
-      durationMinutes: Math.round(entry.duration / 60),
+      durationMinutes: Math.max(1, Math.round(entry.duration / 60)),
       hourlyRate: 0,
       billable: entry.billable ?? true,
       projectName: entry.project_id ? projectNames.get(entry.project_id) ?? null : null,

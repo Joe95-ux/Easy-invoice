@@ -150,8 +150,19 @@ export function ActiveTimerDrawer({
   }
 
   async function handleSaveDetails() {
+    if (!description.trim()) {
+      toast.error("Add a description for this timer");
+      return;
+    }
     if (addNewClient && !newClientName.trim()) {
       toast.error("Enter a client name");
+      return;
+    }
+
+    const rateText = hourlyRate.trim();
+    const parsedRate = rateText ? Number(rateText) : undefined;
+    if (parsedRate != null && (!Number.isFinite(parsedRate) || parsedRate < 0)) {
+      toast.error("Enter a valid hourly rate");
       return;
     }
 
@@ -174,8 +185,8 @@ export function ActiveTimerDrawer({
       await updateTimer({
         description: description.trim(),
         clientId: resolvedClientId,
-        projectId: projectId || null,
-        hourlyRate: Number(hourlyRate),
+        projectId: addNewClient ? null : projectId || null,
+        ...(parsedRate != null ? { hourlyRate: parsedRate } : {}),
         billable,
       });
       setAddNewClient(false);
