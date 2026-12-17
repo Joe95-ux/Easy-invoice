@@ -272,9 +272,17 @@ export async function PATCH(request: Request, context: RouteContext) {
     },
   });
 
-  if (data.status === "ACCEPTED" && existing.status !== "ACCEPTED") {
+  if (
+    (data.status === "ACCEPTED" || data.status === "CANCELLED" || data.status === "DECLINED") &&
+    existing.status !== data.status
+  ) {
     const { resolveFollowUpsForEstimate } = await import("@/lib/follow-ups/service");
-    await resolveFollowUpsForEstimate(member.companyId, id).catch(() => undefined);
+    await resolveFollowUpsForEstimate(member.companyId, id, {
+      onlyAuto: data.status === "DECLINED",
+    }).catch(() => undefined);
+  }
+
+  if (data.status === "ACCEPTED" && existing.status !== "ACCEPTED") {
     const { maybeCreateProjectFromAcceptedEstimate } = await import("@/lib/projects");
     await maybeCreateProjectFromAcceptedEstimate(member.companyId, id).catch(() => undefined);
   }

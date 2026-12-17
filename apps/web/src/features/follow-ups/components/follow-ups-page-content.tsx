@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { format, parseISO, startOfMonth } from "date-fns";
 import {
@@ -63,21 +63,21 @@ type FollowUpsPageContentProps = {
   canWrite?: boolean;
 };
 
-const DUE_FILTER_ITEMS = [
+const DUE_FILTER_ITEMS: Array<{ value: DueFilter; label: string }> = [
   { value: "all", label: "Any due date" },
   { value: "overdue", label: "Overdue" },
   { value: "due_today", label: "Due today" },
   { value: "upcoming", label: "Upcoming" },
   { value: "no_date", label: "No due date" },
-] as const;
+];
 
-const TYPE_FILTER_ITEMS = [
+const TYPE_FILTER_ITEMS: Array<{ value: TypeFilter; label: string }> = [
   { value: "all", label: "All types" },
   { value: "invoice", label: "Invoices" },
   { value: "estimate", label: "Estimates" },
   { value: "client", label: "Clients" },
   { value: "suggestion", label: "Suggestions" },
-] as const;
+];
 
 function linkHref(item: SerializedFollowUp): string | null {
   if (item.invoiceId) return `/invoices/${item.invoiceId}`;
@@ -111,9 +111,12 @@ function assigneeLabel(item: SerializedFollowUp): string | null {
   return item.member.name?.trim() || item.member.email;
 }
 
-function dueTone(dueDate: string | null, status: SerializedFollowUp["status"]) {
+function dueTone(
+  dueDate: string | null,
+  status: SerializedFollowUp["status"],
+  todayKey: string,
+) {
   if (!dueDate || status === "DONE") return "text-muted-foreground";
-  const todayKey = format(new Date(), "yyyy-MM-dd");
   if (dueDate < todayKey) return "text-destructive";
   if (dueDate === todayKey) return "text-amber-700 dark:text-amber-400";
   return "text-muted-foreground";
@@ -127,9 +130,10 @@ function matchesFilters(
     clientId: string;
     assignee: AssigneeFilter;
     currentMemberId: string;
+    todayKey: string;
   },
 ) {
-  const todayKey = format(new Date(), "yyyy-MM-dd");
+  const { todayKey } = filters;
 
   if (filters.due !== "all") {
     if (filters.due === "no_date" && item.dueDate) return false;
@@ -163,8 +167,21 @@ function matchesFilters(
   return true;
 }
 
-function FollowUpRow({
+function sortFollowUps(items: SerializedFollowUp[]) {
+  const open = items
+    .filter((item) => item.status === "OPEN")
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt));
+  const done = items
+    .filter((item) => item.status === "DONE")
+    .sort((a, b) =>
+      (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt),
+    );
+  return [...open, ...done];
+}
+
+const FollowUpRow = memo(function FollowUpRow({
   item,
+  todayKey,
   showHandle,
   busy,
   canWrite,
@@ -173,6 +190,7 @@ function FollowUpRow({
   onDelete,
 }: {
   item: SerializedFollowUp;
+  todayKey: string;
   showHandle: boolean;
   busy: boolean;
   canWrite: boolean;
@@ -247,7 +265,7 @@ function FollowUpRow({
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
           {item.dueDate ? (
-            <span className={dueTone(item.dueDate, item.status)}>
+            <span className={dueTone(item.dueDate, item.status, todayKey)}>
               Due {format(parseISO(item.dueDate), "MMM d, yyyy")}
             </span>
           ) : (
@@ -304,7 +322,7 @@ function FollowUpRow({
       ) : null}
     </div>
   );
-}
+});
 
 export function FollowUpsPageContent({
   initialFollowUps,
@@ -317,6 +335,8 @@ export function FollowUpsPageContent({
 }: FollowUpsPageContentProps) {
   const isMobile = useIsMobile();
   const [followUps, setFollowUps] = useState(initialFollowUps);
+  const followUpsRef = useRef(followUps);
+  followUpsRef.current = followUps;
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<SerializedFollowUp | null>(null);
   const [pendingDelete, setPendingDelete] = useState<SerializedFollowUp | null>(null);
@@ -331,6 +351,9 @@ export function FollowUpsPageContent({
   const [clientFilter, setClientFilter] = useState("all");
   const [assigneeFilter, setAssigneeFilter] = useState<AssigneeFilter>("all");
   const toggleGenRef = useRef(new Map<string, number>());
+  const rescheduleGenRef = useRef(new Map<string, number>());
+  const reorderGenRef = useRef(0);
+  const todayKey = format(new Date(), "yyyy-MM-dd");
 
   const filters = useMemo(
     () => ({
@@ -339,8 +362,9 @@ export function FollowUpsPageContent({
       clientId: clientFilter,
       assignee: assigneeFilter,
       currentMemberId,
+      todayKey,
     }),
-    [dueFilter, typeFilter, clientFilter, assigneeFilter, currentMemberId],
+    [dueFilter, typeFilter, clientFilter, assigneeFilter, currentMemberId, todayKey],
   );
 
   const filtersActive =
@@ -367,7 +391,7 @@ export function FollowUpsPageContent({
         ),
     [filteredFollowUps],
   );
-  const visibleDoneItems = doneItems.slice(0, 40);
+  const visibleDoneItems = useMemo(() => doneItems.slice(0, 40), [doneItems]);
 
   const itemsByDay = useMemo(() => {
     const map = new Map<string, SerializedFollowUp[]>();
@@ -398,45 +422,41 @@ export function FollowUpsPageContent({
     [members],
   );
 
-  function sortFollowUps(items: SerializedFollowUp[]) {
-    const open = items
-      .filter((item) => item.status === "OPEN")
-      .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt));
-    const done = items
-      .filter((item) => item.status === "DONE")
-      .sort((a, b) =>
-        (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt),
-      );
-    return [...open, ...done];
-  }
-
-  function openCreate() {
+  const openCreate = useCallback(() => {
     setEditing(null);
     setDialogOpen(true);
-  }
+  }, []);
 
-  function openEdit(item: SerializedFollowUp) {
+  const openEdit = useCallback((item: SerializedFollowUp) => {
     setEditing(item);
     setDialogOpen(true);
-  }
+  }, []);
 
-  function clearFilters() {
+  const clearFilters = useCallback(() => {
     setDueFilter("all");
     setTypeFilter("all");
     setClientFilter("all");
     setAssigneeFilter("all");
     setFiltersOpen(false);
-  }
+  }, []);
 
-  async function handleToggle(item: SerializedFollowUp) {
-    const nextStatus = item.status === "OPEN" ? "DONE" : "OPEN";
+  const handleToggle = useCallback(async (item: SerializedFollowUp) => {
+    const previousItem = followUpsRef.current.find((entry) => entry.id === item.id) ?? item;
+    const nextStatus = previousItem.status === "OPEN" ? "DONE" : "OPEN";
     const now = new Date().toISOString();
     const gen = (toggleGenRef.current.get(item.id) ?? 0) + 1;
     toggleGenRef.current.set(item.id, gen);
 
-    let snapshot: SerializedFollowUp[] = [];
     setFollowUps((prev) => {
-      snapshot = prev;
+      const nextSortOrder =
+        nextStatus === "OPEN"
+          ? prev.reduce(
+              (max, entry) =>
+                entry.status === "OPEN" && entry.sortOrder > max ? entry.sortOrder : max,
+              -1,
+            ) + 1
+          : previousItem.sortOrder;
+
       return sortFollowUps(
         prev.map((entry) =>
           entry.id === item.id
@@ -444,6 +464,7 @@ export function FollowUpsPageContent({
                 ...entry,
                 status: nextStatus,
                 completedAt: nextStatus === "DONE" ? now : null,
+                sortOrder: nextSortOrder,
                 updatedAt: now,
               }
             : entry,
@@ -466,24 +487,41 @@ export function FollowUpsPageContent({
       );
     } catch (error) {
       if (toggleGenRef.current.get(item.id) !== gen) return;
-      setFollowUps(snapshot);
+      // Restore only this item so concurrent edits/deletes on other items are preserved.
+      setFollowUps((prev) =>
+        sortFollowUps(
+          prev.map((entry) =>
+            entry.id === item.id
+              ? {
+                  ...entry,
+                  status: previousItem.status,
+                  completedAt: previousItem.completedAt,
+                  sortOrder: previousItem.sortOrder,
+                  updatedAt: previousItem.updatedAt,
+                }
+              : entry,
+          ),
+        ),
+      );
       toast.error(error instanceof Error ? error.message : "Could not update follow-up");
     }
-  }
+  }, []);
 
-  async function handleReschedule(item: SerializedFollowUp, dueDate: string) {
-    if (item.dueDate === dueDate) return;
+  const handleReschedule = useCallback(async (item: SerializedFollowUp, dueDate: string) => {
+    const previousItem = followUpsRef.current.find((entry) => entry.id === item.id) ?? item;
+    if (previousItem.dueDate === dueDate) return;
 
     const now = new Date().toISOString();
-    let snapshot: SerializedFollowUp[] = [];
-    setFollowUps((prev) => {
-      snapshot = prev;
-      return sortFollowUps(
+    const gen = (rescheduleGenRef.current.get(item.id) ?? 0) + 1;
+    rescheduleGenRef.current.set(item.id, gen);
+
+    setFollowUps((prev) =>
+      sortFollowUps(
         prev.map((entry) =>
           entry.id === item.id ? { ...entry, dueDate, updatedAt: now } : entry,
         ),
-      );
-    });
+      ),
+    );
     setSelectedDay(new Date(`${dueDate}T12:00:00`));
 
     try {
@@ -494,16 +532,26 @@ export function FollowUpsPageContent({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error ?? "Could not reschedule");
+      if (rescheduleGenRef.current.get(item.id) !== gen) return;
       const updated = data.followUp as SerializedFollowUp;
       setFollowUps((prev) =>
         sortFollowUps(prev.map((entry) => (entry.id === item.id ? updated : entry))),
       );
       toast.success(`Moved to ${format(parseISO(dueDate), "MMM d")}`);
     } catch (error) {
-      setFollowUps(snapshot);
+      if (rescheduleGenRef.current.get(item.id) !== gen) return;
+      setFollowUps((prev) =>
+        sortFollowUps(
+          prev.map((entry) =>
+            entry.id === item.id
+              ? { ...entry, dueDate: previousItem.dueDate, updatedAt: previousItem.updatedAt }
+              : entry,
+          ),
+        ),
+      );
       toast.error(error instanceof Error ? error.message : "Could not reschedule");
     }
-  }
+  }, []);
 
   async function confirmDelete() {
     if (!pendingDelete) return;
@@ -534,7 +582,9 @@ export function FollowUpsPageContent({
       setFollowUps(data.followUps as SerializedFollowUp[]);
       const parts = [
         data.created ? `${data.created} new` : null,
+        data.updated ? `${data.updated} updated` : null,
         data.resolved ? `${data.resolved} resolved` : null,
+        data.removed ? `${data.removed} removed` : null,
       ].filter(Boolean);
       toast.success(
         parts.length ? `Suggestions updated (${parts.join(", ")})` : "Suggestions are up to date",
@@ -546,39 +596,78 @@ export function FollowUpsPageContent({
     }
   }
 
-  async function handleReorder(nextOpen: SerializedFollowUp[]) {
-    // Reorder against the full open list so filtered views don't scramble global order.
-    const filteredIds = new Set(nextOpen.map((item) => item.id));
-    const previousOpen = followUps.filter((item) => item.status === "OPEN");
-    const nextFilteredQueue = [...nextOpen];
-    const mergedOpen = previousOpen.map((item) =>
+  const handleReorder = useCallback(async (nextOpen: SerializedFollowUp[]) => {
+    // Read latest state from ref so a concurrent toggle/delete isn't overwritten.
+    const currentOpen = followUpsRef.current.filter((item) => item.status === "OPEN");
+    const openById = new Map(currentOpen.map((item) => [item.id, item]));
+    const nextFilteredQueue = nextOpen
+      .map((item) => openById.get(item.id))
+      .filter((item): item is SerializedFollowUp => Boolean(item));
+    const filteredIds = new Set(nextFilteredQueue.map((item) => item.id));
+    if (filteredIds.size < 2) return;
+
+    const mergedOpen = currentOpen.map((item) =>
       filteredIds.has(item.id) ? nextFilteredQueue.shift()! : item,
     );
+    const orderedIds = mergedOpen.map((item) => item.id);
+    const nextOrderMap = new Map(orderedIds.map((id, index) => [id, index]));
+    const previousOrderMap = new Map(currentOpen.map((item) => [item.id, item.sortOrder]));
 
-    let previous: SerializedFollowUp[] = [];
-    setFollowUps((prev) => {
-      previous = prev;
-      const done = prev.filter((item) => item.status === "DONE");
-      return [...mergedOpen, ...done];
-    });
+    const gen = reorderGenRef.current + 1;
+    reorderGenRef.current = gen;
+
+    setFollowUps((prev) =>
+      sortFollowUps(
+        prev.map((entry) =>
+          entry.status === "OPEN" && nextOrderMap.has(entry.id)
+            ? { ...entry, sortOrder: nextOrderMap.get(entry.id)! }
+            : entry,
+        ),
+      ),
+    );
 
     try {
       const res = await fetch("/api/follow-ups/reorder", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ orderedIds: mergedOpen.map((item) => item.id) }),
+        body: JSON.stringify({ orderedIds }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error ?? "Reorder failed");
-      setFollowUps(data.followUps as SerializedFollowUp[]);
+      if (reorderGenRef.current !== gen) return;
+
+      const serverItems = (data.followUps as SerializedFollowUp[]) ?? [];
+      const serverOrderMap = new Map(
+        serverItems
+          .filter((entry) => entry.status === "OPEN")
+          .map((entry) => [entry.id, entry.sortOrder]),
+      );
+      setFollowUps((prev) =>
+        sortFollowUps(
+          prev.map((entry) =>
+            entry.status === "OPEN" && serverOrderMap.has(entry.id)
+              ? { ...entry, sortOrder: serverOrderMap.get(entry.id)! }
+              : entry,
+          ),
+        ),
+      );
       toast.success("Order updated");
     } catch (error) {
-      setFollowUps(previous);
+      if (reorderGenRef.current !== gen) return;
+      setFollowUps((prev) =>
+        sortFollowUps(
+          prev.map((entry) =>
+            entry.status === "OPEN" && previousOrderMap.has(entry.id)
+              ? { ...entry, sortOrder: previousOrderMap.get(entry.id)! }
+              : entry,
+          ),
+        ),
+      );
       toast.error(error instanceof Error ? error.message : "Could not reorder");
     }
-  }
+  }, []);
 
-  function handleSaved(followUp: SerializedFollowUp) {
+  const handleSaved = useCallback((followUp: SerializedFollowUp) => {
     setFollowUps((prev) => {
       const exists = prev.some((item) => item.id === followUp.id);
       if (exists) {
@@ -588,7 +677,40 @@ export function FollowUpsPageContent({
       const done = prev.filter((item) => item.status === "DONE");
       return [...open, followUp, ...done];
     });
-  }
+  }, []);
+
+  const renderSortableItem = useCallback(
+    (item: SerializedFollowUp) => (
+      <FollowUpRow
+        item={item}
+        todayKey={todayKey}
+        showHandle
+        busy={busyId === item.id}
+        canWrite={canWrite}
+        onToggle={handleToggle}
+        onEdit={openEdit}
+        onDelete={setPendingDelete}
+      />
+    ),
+    [todayKey, busyId, canWrite, handleToggle, openEdit],
+  );
+
+  const renderDayListItem = useCallback(
+    (item: SerializedFollowUp) => (
+      <FollowUpRow
+        key={item.id}
+        item={item}
+        todayKey={todayKey}
+        showHandle={false}
+        busy={busyId === item.id}
+        canWrite={canWrite}
+        onToggle={handleToggle}
+        onEdit={openEdit}
+        onDelete={setPendingDelete}
+      />
+    ),
+    [todayKey, busyId, canWrite, handleToggle, openEdit],
+  );
 
   return (
     <>
@@ -656,7 +778,7 @@ export function FollowUpsPageContent({
                   <Select
                     value={dueFilter}
                     onValueChange={(value) => value && setDueFilter(value as DueFilter)}
-                    items={[...DUE_FILTER_ITEMS]}
+                    items={DUE_FILTER_ITEMS}
                   >
                     <SelectTrigger className="h-8 w-[150px] shrink-0 data-[size=default]:h-8">
                       <SelectValue />
@@ -672,7 +794,7 @@ export function FollowUpsPageContent({
                   <Select
                     value={typeFilter}
                     onValueChange={(value) => value && setTypeFilter(value as TypeFilter)}
-                    items={[...TYPE_FILTER_ITEMS]}
+                    items={TYPE_FILTER_ITEMS}
                   >
                     <SelectTrigger className="h-8 w-[140px] shrink-0 data-[size=default]:h-8">
                       <SelectValue />
@@ -786,23 +908,14 @@ export function FollowUpsPageContent({
                     <FollowUpSortableList
                       items={openItems}
                       onReorder={handleReorder}
-                      renderItem={(item) => (
-                        <FollowUpRow
-                          item={item}
-                          showHandle
-                          busy={busyId === item.id}
-                          canWrite={canWrite}
-                          onToggle={handleToggle}
-                          onEdit={openEdit}
-                          onDelete={setPendingDelete}
-                        />
-                      )}
+                      renderItem={renderSortableItem}
                     />
                   ) : (
                     openItems.map((item) => (
                       <FollowUpRow
                         key={item.id}
                         item={item}
+                        todayKey={todayKey}
                         showHandle={false}
                         busy={busyId === item.id}
                         canWrite={canWrite}
@@ -826,6 +939,7 @@ export function FollowUpsPageContent({
                       <FollowUpRow
                         key={item.id}
                         item={item}
+                        todayKey={todayKey}
                         showHandle={false}
                         busy={busyId === item.id}
                         canWrite={canWrite}
@@ -854,6 +968,7 @@ export function FollowUpsPageContent({
             selectedDay={selectedDay}
             onSelectedDayChange={setSelectedDay}
             itemsByDay={itemsByDay}
+            todayKey={todayKey}
             isMobile={isMobile}
             busyId={busyId}
             canWrite={canWrite}
@@ -861,18 +976,7 @@ export function FollowUpsPageContent({
             onEdit={openEdit}
             onDelete={setPendingDelete}
             onReschedule={handleReschedule}
-            renderDayListItem={(item) => (
-              <FollowUpRow
-                key={item.id}
-                item={item}
-                showHandle={false}
-                busy={busyId === item.id}
-                canWrite={canWrite}
-                onToggle={handleToggle}
-                onEdit={openEdit}
-                onDelete={setPendingDelete}
-              />
-            )}
+            renderDayListItem={renderDayListItem}
           />
         </TabsContent>
       </Tabs>

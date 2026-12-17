@@ -14,17 +14,15 @@ export default async function FollowUpsPage() {
   const member = await requireMember();
   const canWrite = canWriteDocuments(member.role);
 
-  try {
-    // Keep the checklist current with overdue invoices / expiring estimates.
-    if (canWrite) {
-      await syncFollowUpSuggestions(member.companyId, member.id);
-    }
-  } catch {
-    // Page still loads; user can retry via Sync suggestions.
-  }
+  // Run sync (reusing its returned rows) in parallel with picker queries to avoid a waterfall.
+  const followUpsPromise = canWrite
+    ? syncFollowUpSuggestions(member.companyId, member.id)
+        .then((result) => result.items)
+        .catch(() => getFollowUpsForCompany(member.companyId))
+    : getFollowUpsForCompany(member.companyId);
 
   const [followUps, clients, invoices, estimates, members] = await Promise.all([
-    getFollowUpsForCompany(member.companyId),
+    followUpsPromise,
     getClientsForMember(member.companyId, "active"),
     prisma.invoice.findMany({
       where: { companyId: member.companyId },
@@ -44,11 +42,46 @@ export default async function FollowUpsPage() {
       orderBy: { createdAt: "asc" },
     }),
   ]);
-  const pickerClients = await ensureClientsInList(
-    member.companyId,
-    clients,
-    followUps.map((item) => item.clientId),
+
+  const invoiceIdsInList = new Set(invoices.map((item) => item.id));
+  const missingInvoiceIds = Array.from(
+    new Set(
+      followUps
+        .map((item) => item.invoiceId)
+        .filter((id): id is string => Boolean(id) && !invoiceIdsInList.has(id!)),
+    ),
   );
+  const estimateIdsInList = new Set(estimates.map((item) => item.id));
+  const missingEstimateIds = Array.from(
+    new Set(
+      followUps
+        .map((item) => item.estimateId)
+        .filter((id): id is string => Boolean(id) && !estimateIdsInList.has(id!)),
+    ),
+  );
+
+  const [pickerClients, extraInvoices, extraEstimates] = await Promise.all([
+    ensureClientsInList(
+      member.companyId,
+      clients,
+      followUps.map((item) => item.clientId),
+    ),
+    missingInvoiceIds.length > 0
+      ? prisma.invoice.findMany({
+          where: { companyId: member.companyId, id: { in: missingInvoiceIds } },
+          select: { id: true, number: true, clientId: true, client: { select: { name: true } } },
+        })
+      : Promise.resolve([]),
+    missingEstimateIds.length > 0
+      ? prisma.estimate.findMany({
+          where: { companyId: member.companyId, id: { in: missingEstimateIds } },
+          select: { id: true, number: true, clientId: true, client: { select: { name: true } } },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const pickerInvoices = [...invoices, ...extraInvoices];
+  const pickerEstimates = [...estimates, ...extraEstimates];
 
   return (
     <PageScroll>
@@ -57,14 +90,14 @@ export default async function FollowUpsPage() {
         currentMemberId={member.id}
         canWrite={canWrite}
         clients={pickerClients.map((client) => ({ id: client.id, label: client.name }))}
-        invoices={invoices.map((invoice) => ({
+        invoices={pickerInvoices.map((invoice) => ({
           id: invoice.id,
           label: invoice.client?.name
             ? `${invoice.number} · ${invoice.client.name}`
             : invoice.number,
           clientId: invoice.clientId,
         }))}
-        estimates={estimates.map((estimate) => ({
+        estimates={pickerEstimates.map((estimate) => ({
           id: estimate.id,
           label: estimate.client?.name
             ? `${estimate.number} · ${estimate.client.name}`

@@ -72,6 +72,7 @@ export function FollowUpSortableList<T extends SortableItem>({
   className,
 }: FollowUpSortableListProps<T>) {
   const listRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<string, HTMLElement>());
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -90,11 +91,13 @@ export function FollowUpSortableList<T extends SortableItem>({
     id: string;
     pointerId: number;
     grabOffsetY: number;
+    originTop: number;
     originIndex: number;
     currentIndex: number;
     itemHeight: number;
     heights: number[];
     listTop: number;
+    scrollDirty: boolean;
     order: T[];
   } | null>(null);
 
@@ -146,31 +149,36 @@ export function FollowUpSortableList<T extends SortableItem>({
       return clientY - drag.grabOffsetY + drag.itemHeight / 2;
     }
 
-    function resolveIndex(clientY: number) {
+    function resolveIndex(clientY: number, forceMeasure = false) {
       const drag = dragRef.current;
       const list = listRef.current;
       if (!drag || !list) return 0;
 
-      // Refresh list top each move so page scroll during drag stays accurate.
-      const listTop = list.getBoundingClientRect().top;
-      drag.listTop = listTop;
-      const probeY = probeYFromEvent(clientY) - listTop;
+      if (forceMeasure || drag.scrollDirty) {
+        drag.listTop = list.getBoundingClientRect().top;
+        drag.scrollDirty = false;
+      }
+      const probeY = probeYFromEvent(clientY) - drag.listTop;
 
       return resolveIndexFromProbe(probeY, drag.heights, drag.currentIndex);
+    }
+
+    function onScroll() {
+      if (dragRef.current) {
+        dragRef.current.scrollDirty = true;
+      }
     }
 
     function onPointerMove(event: PointerEvent) {
       const drag = dragRef.current;
       if (!drag || event.pointerId !== drag.pointerId) return;
 
-      setOverlay((prev) =>
-        prev
-          ? {
-              ...prev,
-              top: event.clientY - drag.grabOffsetY,
-            }
-          : prev,
-      );
+      // Move the floating overlay directly via transform to avoid per-frame React re-renders.
+      const overlayEl = overlayRef.current;
+      if (overlayEl) {
+        const deltaY = event.clientY - drag.grabOffsetY - drag.originTop;
+        overlayEl.style.transform = `translate3d(0, ${deltaY}px, 0)`;
+      }
 
       const nextIndex = resolveIndex(event.clientY);
       if (nextIndex !== drag.currentIndex) {
@@ -189,8 +197,8 @@ export function FollowUpSortableList<T extends SortableItem>({
     function onPointerUp(event: PointerEvent) {
       const drag = dragRef.current;
       if (!drag || event.pointerId !== drag.pointerId) return;
-      // Final resolve so the drop matches where the card actually is.
-      drag.currentIndex = resolveIndex(event.clientY);
+      // Final resolve with fresh layout measurement so the drop matches where the card is.
+      drag.currentIndex = resolveIndex(event.clientY, true);
       void endDrag(true);
     }
 
@@ -203,10 +211,12 @@ export function FollowUpSortableList<T extends SortableItem>({
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerCancel);
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
     return () => {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerCancel);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [activeId, computeShifts, endDrag]);
 
@@ -242,11 +252,13 @@ export function FollowUpSortableList<T extends SortableItem>({
       id,
       pointerId: event.pointerId,
       grabOffsetY: event.clientY - rect.top,
+      originTop: rect.top,
       originIndex: index,
       currentIndex: index,
       itemHeight: rect.height,
       heights,
       listTop: list.getBoundingClientRect().top,
+      scrollDirty: false,
       order,
     };
 
@@ -294,7 +306,8 @@ export function FollowUpSortableList<T extends SortableItem>({
                   : "none",
             }}
             className={cn(
-              "touch-none rounded-lg will-change-transform",
+              "touch-none rounded-lg",
+              activeId && !isDragging && "will-change-transform",
               isDragging && "opacity-20",
               !isDragging && "cursor-grab active:cursor-grabbing",
             )}
@@ -307,7 +320,8 @@ export function FollowUpSortableList<T extends SortableItem>({
       {overlay && activeItem && typeof document !== "undefined"
         ? createPortal(
             <div
-              className="pointer-events-none fixed z-100 rounded-lg border border-border/70 bg-background/95 shadow-md backdrop-blur-[1px]"
+              ref={overlayRef}
+              className="pointer-events-none fixed z-100 rounded-lg border border-border/70 bg-background/95 shadow-md backdrop-blur-[1px] will-change-transform"
               style={{
                 left: overlay.left,
                 top: overlay.top,

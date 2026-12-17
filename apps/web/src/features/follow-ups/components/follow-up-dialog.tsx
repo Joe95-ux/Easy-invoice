@@ -67,6 +67,12 @@ type FollowUpDialogProps = {
 
 type LinkKind = "invoice" | "estimate" | "client";
 
+const LINK_KIND_ITEMS: Array<{ value: LinkKind; label: string }> = [
+  { value: "invoice", label: "Invoice" },
+  { value: "estimate", label: "Estimate" },
+  { value: "client", label: "Client" },
+];
+
 export function FollowUpDialog({
   open,
   onOpenChange,
@@ -122,7 +128,13 @@ export function FollowUpDialog({
         setEstimateId(defaults?.estimateId ?? "");
         setLinkKind(
           lockLink ??
-            (defaults?.invoiceId ? "invoice" : defaults?.estimateId ? "estimate" : "invoice"),
+            (defaults?.invoiceId
+              ? "invoice"
+              : defaults?.estimateId
+                ? "estimate"
+                : defaults?.clientId
+                  ? "client"
+                  : "invoice"),
         );
       }
     }
@@ -136,6 +148,30 @@ export function FollowUpDialog({
   const selectedEstimate = useMemo(
     () => estimates.find((item) => item.id === estimateId),
     [estimates, estimateId],
+  );
+  const selectedClient = useMemo(
+    () => clients.find((item) => item.id === clientId),
+    [clients, clientId],
+  );
+
+  const memberSelectItems = useMemo(
+    () => [
+      { value: "__unassigned__", label: "Unassigned" },
+      ...members.map((member) => ({ value: member.id, label: member.label })),
+    ],
+    [members],
+  );
+  const invoiceSelectItems = useMemo(
+    () => invoices.map((invoice) => ({ value: invoice.id, label: invoice.label })),
+    [invoices],
+  );
+  const estimateSelectItems = useMemo(
+    () => estimates.map((estimate) => ({ value: estimate.id, label: estimate.label })),
+    [estimates],
+  );
+  const clientSelectItems = useMemo(
+    () => clients.map((client) => ({ value: client.id, label: client.label })),
+    [clients],
   );
 
   const linkLocked = Boolean(lockLink) || (isEdit && followUp?.source !== "MANUAL");
@@ -160,17 +196,29 @@ export function FollowUpDialog({
       return;
     }
 
+    const isSameInvoice = isEdit && followUp?.invoiceId === invoiceId;
+    const isSameEstimate = isEdit && followUp?.estimateId === estimateId;
+    const resolvedClientId =
+      linkKind === "client"
+        ? clientId || null
+        : linkKind === "invoice"
+          ? selectedInvoice
+            ? (selectedInvoice.clientId ?? null)
+            : isSameInvoice || lockLink === "invoice"
+              ? clientId || null
+              : null
+          : selectedEstimate
+            ? (selectedEstimate.clientId ?? null)
+            : isSameEstimate || lockLink === "estimate"
+              ? clientId || null
+              : null;
+
     const payload = {
       title: title.trim(),
       notes: notes.trim() || null,
       dueDate: dueDate || null,
       memberId: memberId || null,
-      clientId:
-        linkKind === "client"
-          ? clientId || null
-          : linkKind === "invoice"
-            ? selectedInvoice?.clientId ?? clientId ?? null
-            : selectedEstimate?.clientId ?? clientId ?? null,
+      clientId: resolvedClientId,
       invoiceId: linkKind === "invoice" ? invoiceId || null : null,
       estimateId: linkKind === "estimate" ? estimateId || null : null,
     };
@@ -193,7 +241,7 @@ export function FollowUpDialog({
       }
       const saved = data.followUp as SerializedFollowUp;
       onSaved?.(saved);
-      onCreated?.(saved);
+      if (!isEdit) onCreated?.(saved);
       onOpenChange(false);
       if (showSuccessToast) {
         toast.success(isEdit ? "Follow-up updated" : "Follow-up added");
@@ -236,7 +284,18 @@ export function FollowUpDialog({
             </div>
 
             <div className="grid gap-2">
-              <Label htmlFor="follow-up-due">Due date</Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="follow-up-due">Due date</Label>
+                {dueDate ? (
+                  <button
+                    type="button"
+                    onClick={() => setDueDate("")}
+                    className="cursor-pointer text-xs text-muted-foreground hover:text-foreground"
+                  >
+                    Clear
+                  </button>
+                ) : null}
+              </div>
               <DatePicker
                 id="follow-up-due"
                 value={dueDate || undefined}
@@ -257,13 +316,7 @@ export function FollowUpDialog({
                     }
                     setMemberId(value);
                   }}
-                  items={[
-                    { value: "__unassigned__", label: "Unassigned" },
-                    ...members.map((member) => ({
-                      value: member.id,
-                      label: member.label,
-                    })),
-                  ]}
+                  items={memberSelectItems}
                 >
                   <SelectTrigger className="w-full">
                     <SelectValue placeholder="Assign to…" />
@@ -286,11 +339,7 @@ export function FollowUpDialog({
                 <Select
                   value={linkKind}
                   onValueChange={(value) => value && setLinkKind(value as LinkKind)}
-                  items={[
-                    { value: "invoice", label: "Invoice" },
-                    { value: "estimate", label: "Estimate" },
-                    { value: "client", label: "Client" },
-                  ]}
+                  items={LINK_KIND_ITEMS}
                 >
                   <SelectTrigger className="w-full">
                     <SelectValue />
@@ -320,10 +369,7 @@ export function FollowUpDialog({
                   <Select
                     value={invoiceId || undefined}
                     onValueChange={(value) => value && setInvoiceId(value)}
-                    items={invoices.map((invoice) => ({
-                      value: invoice.id,
-                      label: invoice.label,
-                    }))}
+                    items={invoiceSelectItems}
                   >
                     <SelectTrigger className="w-full">
                       <SelectValue placeholder="Select invoice" />
@@ -356,10 +402,7 @@ export function FollowUpDialog({
                   <Select
                     value={estimateId || undefined}
                     onValueChange={(value) => value && setEstimateId(value)}
-                    items={estimates.map((estimate) => ({
-                      value: estimate.id,
-                      label: estimate.label,
-                    }))}
+                    items={estimateSelectItems}
                   >
                     <SelectTrigger className="w-full">
                       <SelectValue placeholder="Select estimate" />
@@ -379,11 +422,9 @@ export function FollowUpDialog({
             {linkKind === "client" ? (
               <div className="grid gap-2">
                 <Label>Client</Label>
-                {linkLocked && (clients.find((c) => c.id === clientId) || followUp?.client) ? (
+                {linkLocked && (selectedClient || followUp?.client) ? (
                   <p className="rounded-lg border bg-muted/40 px-3 py-2 text-sm">
-                    {clients.find((c) => c.id === clientId)?.label ??
-                      followUp?.client?.name ??
-                      "Client"}
+                    {selectedClient?.label ?? followUp?.client?.name ?? "Client"}
                   </p>
                 ) : clients.length === 0 ? (
                   <p className="text-sm text-muted-foreground">No clients yet.</p>
@@ -391,10 +432,7 @@ export function FollowUpDialog({
                   <Select
                     value={clientId || undefined}
                     onValueChange={(value) => value && setClientId(value)}
-                    items={clients.map((client) => ({
-                      value: client.id,
-                      label: client.label,
-                    }))}
+                    items={clientSelectItems}
                   >
                     <SelectTrigger className="w-full">
                       <SelectValue placeholder="Select client" />

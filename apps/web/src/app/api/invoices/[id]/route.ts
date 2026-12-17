@@ -380,7 +380,10 @@ export async function PATCH(request: Request, context: RouteContext) {
     );
   }
 
-  if (data.status === "PAID" && existing.status !== "PAID") {
+  if (
+    (data.status === "PAID" || data.status === "CANCELLED" || data.status === "CREDITED") &&
+    existing.status !== data.status
+  ) {
     const { resolveFollowUpsForInvoice } = await import("@/lib/follow-ups/service");
     await resolveFollowUpsForInvoice(member.companyId, id).catch(() => undefined);
   }

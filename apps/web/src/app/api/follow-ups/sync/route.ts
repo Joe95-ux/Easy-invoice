@@ -15,6 +15,7 @@ export async function POST() {
       created: result.created,
       updated: result.updated,
       resolved: result.resolved,
+      removed: result.removed,
       followUps: result.items.map(serializeFollowUp),
     });
   } catch (error) {

@@ -8,7 +8,13 @@ export const followUpSourceSchema = z.enum([
   "ESTIMATE_EXPIRING",
 ]);
 
-const optionalId = z.string().min(1).optional().nullable();
+function isValidDateKey(key: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
+  const date = new Date(`${key}T00:00:00.000Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === key;
+}
+
+const optionalId = z.string().trim().min(1).optional().nullable();
 
 const optionalDate = z.preprocess((value) => {
   if (value === undefined) return undefined;
@@ -18,11 +24,11 @@ const optionalDate = z.preprocess((value) => {
     return /^\d{4}-\d{2}-\d{2}$/.test(key) ? key : value;
   }
   return value;
-}, z.union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/), z.null()]).optional());
+}, z.union([z.string().refine(isValidDateKey, "Invalid date"), z.null()]).optional());
 
 export const followUpSchema = z
   .object({
-    title: z.string().min(1, "Title is required").max(200),
+    title: z.string().trim().min(1, "Title is required").max(200),
     notes: z.string().max(2000).optional().nullable(),
     dueDate: optionalDate,
     memberId: optionalId,
@@ -38,18 +44,35 @@ export const followUpSchema = z
         path: ["invoiceId"],
       });
     }
+    if (data.invoiceId && data.estimateId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Link either an invoice or an estimate, not both",
+        path: ["estimateId"],
+      });
+    }
   });
 
-export const updateFollowUpSchema = z.object({
-  title: z.string().min(1).max(200).optional(),
-  notes: z.string().max(2000).optional().nullable(),
-  dueDate: optionalDate,
-  status: followUpStatusSchema.optional(),
-  memberId: optionalId,
-  clientId: optionalId,
-  invoiceId: optionalId,
-  estimateId: optionalId,
-});
+export const updateFollowUpSchema = z
+  .object({
+    title: z.string().trim().min(1, "Title is required").max(200).optional(),
+    notes: z.string().max(2000).optional().nullable(),
+    dueDate: optionalDate,
+    status: followUpStatusSchema.optional(),
+    memberId: optionalId,
+    clientId: optionalId,
+    invoiceId: optionalId,
+    estimateId: optionalId,
+  })
+  .superRefine((data, ctx) => {
+    if (data.invoiceId && data.estimateId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Link either an invoice or an estimate, not both",
+        path: ["estimateId"],
+      });
+    }
+  });
 
 export const reorderFollowUpsSchema = z.object({
   orderedIds: z.array(z.string().min(1)),

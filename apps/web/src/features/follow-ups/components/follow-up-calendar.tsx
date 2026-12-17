@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useMemo,
   useRef,
   useState,
   type DragEvent,
@@ -14,9 +15,7 @@ import {
   endOfMonth,
   endOfWeek,
   format,
-  isSameDay,
   isSameMonth,
-  isToday,
   parseISO,
   startOfMonth,
   startOfWeek,
@@ -44,6 +43,8 @@ import type { SerializedFollowUp } from "@/lib/follow-ups/service";
 import { cn } from "@/lib/utils";
 
 const DRAG_MIME = "application/x-follow-up-id";
+const WEEKDAYS_MOBILE = ["S", "M", "T", "W", "T", "F", "S"];
+const WEEKDAYS_DESKTOP = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 type CalendarUrgency = "overdue" | "today" | "upcoming";
 
@@ -79,8 +80,7 @@ function assigneeLabel(item: SerializedFollowUp): string | null {
   return item.member.name?.trim() || item.member.email;
 }
 
-function calendarUrgency(dueDate: string | null): CalendarUrgency {
-  const todayKey = format(new Date(), "yyyy-MM-dd");
+function calendarUrgency(dueDate: string | null, todayKey: string): CalendarUrgency {
   if (!dueDate || dueDate > todayKey) return "upcoming";
   if (dueDate === todayKey) return "today";
   return "overdue";
@@ -117,8 +117,8 @@ function calendarMeta(item: SerializedFollowUp): string | null {
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-function dueToneClass(dueDate: string | null) {
-  const urgency = calendarUrgency(dueDate);
+function dueToneClass(dueDate: string | null, todayKey: string) {
+  const urgency = calendarUrgency(dueDate, todayKey);
   if (urgency === "overdue") return "text-destructive";
   if (urgency === "today") return "text-amber-700 dark:text-amber-400";
   return "text-muted-foreground";
@@ -130,6 +130,7 @@ type FollowUpCalendarProps = {
   selectedDay: Date;
   onSelectedDayChange: (day: Date) => void;
   itemsByDay: Map<string, SerializedFollowUp[]>;
+  todayKey: string;
   isMobile: boolean;
   busyId: string | null;
   canWrite?: boolean;
@@ -146,6 +147,7 @@ export function FollowUpCalendar({
   selectedDay,
   onSelectedDayChange,
   itemsByDay,
+  todayKey,
   isMobile,
   busyId,
   canWrite = true,
@@ -159,14 +161,35 @@ export function FollowUpCalendar({
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropDayKey, setDropDayKey] = useState<string | null>(null);
   const dragMovedRef = useRef(false);
+  const draggingItemRef = useRef<SerializedFollowUp | null>(null);
 
-  const calendarDays = eachDayOfInterval({
-    start: startOfWeek(startOfMonth(month)),
-    end: endOfWeek(endOfMonth(month)),
-  });
+  const calendarDays = useMemo(
+    () =>
+      eachDayOfInterval({
+        start: startOfWeek(startOfMonth(month)),
+        end: endOfWeek(endOfMonth(month)),
+      }).map((day) => ({
+        day,
+        key: format(day, "yyyy-MM-dd"),
+        dayNumber: day.getDate(),
+        ariaLabel: format(day, "EEEE, MMMM d"),
+        inMonth: isSameMonth(day, month),
+      })),
+    [month],
+  );
 
+  const monthLabel = useMemo(() => format(month, "MMMM yyyy"), [month]);
   const selectedDayKey = format(selectedDay, "yyyy-MM-dd");
   const selectedDayItems = itemsByDay.get(selectedDayKey) ?? [];
+  const itemById = useMemo(() => {
+    const map = new Map<string, SerializedFollowUp>();
+    for (const list of itemsByDay.values()) {
+      for (const entry of list) {
+        map.set(entry.id, entry);
+      }
+    }
+    return map;
+  }, [itemsByDay]);
 
   function closePopover() {
     setOpenId(null);
@@ -178,6 +201,7 @@ export function FollowUpCalendar({
       return;
     }
     dragMovedRef.current = true;
+    draggingItemRef.current = item;
     event.dataTransfer.setData(DRAG_MIME, item.id);
     event.dataTransfer.setData("text/plain", item.id);
     event.dataTransfer.effectAllowed = "move";
@@ -186,6 +210,7 @@ export function FollowUpCalendar({
   }
 
   function handleDragEnd() {
+    draggingItemRef.current = null;
     setDraggingId(null);
     setDropDayKey(null);
     // Keep dragMovedRef true until the following click/open attempt clears it.
@@ -217,13 +242,14 @@ export function FollowUpCalendar({
     event.preventDefault();
     if (!canWrite) return;
     const id = event.dataTransfer.getData(DRAG_MIME) || event.dataTransfer.getData("text/plain");
+    const draggedItem = draggingItemRef.current;
+    draggingItemRef.current = null;
     setDropDayKey(null);
     setDraggingId(null);
     if (!id) return;
 
-    const dayItems = itemsByDay.get(dayKey) ?? [];
-    const fromOtherDay = [...itemsByDay.values()].flat().find((entry) => entry.id === id);
-    const item = fromOtherDay ?? dayItems.find((entry) => entry.id === id);
+    const item =
+      (draggedItem && draggedItem.id === id ? draggedItem : undefined) ?? itemById.get(id);
     if (!item || item.dueDate === dayKey) return;
 
     onSelectedDayChange(day);
@@ -244,7 +270,7 @@ export function FollowUpCalendar({
             >
               <ChevronLeftIcon className="size-4" />
             </Button>
-            <h2 className="text-sm font-medium sm:text-base">{format(month, "MMMM yyyy")}</h2>
+            <h2 className="text-sm font-medium sm:text-base">{monthLabel}</h2>
             <Button
               type="button"
               variant="outline"
@@ -259,10 +285,7 @@ export function FollowUpCalendar({
           <div className="overflow-x-auto">
             <div className="min-w-[36rem] sm:min-w-0">
               <div className="grid grid-cols-7 border-b border-border bg-muted/30 text-center text-[10px] font-medium uppercase tracking-wide text-muted-foreground sm:text-[11px]">
-                {(isMobile
-                  ? ["S", "M", "T", "W", "T", "F", "S"]
-                  : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-                ).map((day, index) => (
+                {(isMobile ? WEEKDAYS_MOBILE : WEEKDAYS_DESKTOP).map((day, index) => (
                   <div key={`${day}-${index}`} className="px-1 py-2">
                     {day}
                   </div>
@@ -270,11 +293,10 @@ export function FollowUpCalendar({
               </div>
 
               <div className="grid grid-cols-7" role="grid" aria-label="Follow-ups calendar">
-                {calendarDays.map((day) => {
-                  const key = format(day, "yyyy-MM-dd");
+                {calendarDays.map(({ day, key, dayNumber, ariaLabel, inMonth }) => {
                   const dayItems = itemsByDay.get(key) ?? [];
-                  const inMonth = isSameMonth(day, month);
-                  const selected = isSameDay(day, selectedDay);
+                  const selected = key === selectedDayKey;
+                  const today = key === todayKey;
                   const isDropTarget = dropDayKey === key && Boolean(draggingId);
                   const maxVisible = isMobile ? 2 : 3;
                   const visibleItems = dayItems.slice(0, maxVisible);
@@ -286,7 +308,7 @@ export function FollowUpCalendar({
                       role="gridcell"
                       tabIndex={0}
                       aria-selected={selected}
-                      aria-label={format(day, "EEEE, MMMM d")}
+                      aria-label={ariaLabel}
                       onClick={() => onSelectedDayChange(day)}
                       onKeyDown={(event: KeyboardEvent) => {
                         if (event.key === "Enter" || event.key === " ") {
@@ -295,8 +317,13 @@ export function FollowUpCalendar({
                         }
                       }}
                       onDragOver={(event) => handleDayDragOver(event, key)}
-                      onDragLeave={() => {
-                        if (dropDayKey === key) setDropDayKey(null);
+                      onDragLeave={(event) => {
+                        if (
+                          dropDayKey === key &&
+                          !event.currentTarget.contains(event.relatedTarget as Node | null)
+                        ) {
+                          setDropDayKey(null);
+                        }
                       }}
                       onDrop={(event) => handleDayDrop(event, day, key)}
                       className={cn(
@@ -310,11 +337,11 @@ export function FollowUpCalendar({
                       <span
                         className={cn(
                           "mb-0.5 flex size-6 shrink-0 items-center justify-center rounded-full text-xs tabular-nums sm:size-7 sm:text-[13px]",
-                          isToday(day) && "bg-primary font-medium text-primary-foreground",
-                          !inMonth && !isToday(day) && "text-muted-foreground",
+                          today && "bg-primary font-medium text-primary-foreground",
+                          !inMonth && !today && "text-muted-foreground",
                         )}
                       >
-                        {format(day, "d")}
+                        {dayNumber}
                       </span>
 
                       <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-hidden">
@@ -322,6 +349,7 @@ export function FollowUpCalendar({
                           <CalendarEventChip
                             key={item.id}
                             item={item}
+                            todayKey={todayKey}
                             compact={isMobile}
                             open={openId === item.id}
                             dragging={draggingId === item.id}
@@ -400,6 +428,7 @@ export function FollowUpCalendar({
 
 function CalendarEventChip({
   item,
+  todayKey,
   compact,
   open,
   dragging,
@@ -413,6 +442,7 @@ function CalendarEventChip({
   onDragEnd,
 }: {
   item: SerializedFollowUp;
+  todayKey: string;
   compact?: boolean;
   open: boolean;
   dragging: boolean;
@@ -425,7 +455,7 @@ function CalendarEventChip({
   onDragStart: (event: DragEvent) => void;
   onDragEnd: () => void;
 }) {
-  const urgency = calendarUrgency(item.dueDate);
+  const urgency = calendarUrgency(item.dueDate, todayKey);
   const meta = calendarMeta(item);
 
   return (
@@ -502,15 +532,18 @@ function CalendarEventChip({
           )}
           onClick={(event) => event.stopPropagation()}
         >
-          <CalendarEventPopover
-            item={item}
-            busy={busy}
-            canWrite={canWrite}
-            onClose={() => onOpenChange(false)}
-            onEdit={onEdit}
-            onDelete={onDelete}
-            onToggle={onToggle}
-          />
+          {open ? (
+            <CalendarEventPopover
+              item={item}
+              todayKey={todayKey}
+              busy={busy}
+              canWrite={canWrite}
+              onClose={() => onOpenChange(false)}
+              onEdit={onEdit}
+              onDelete={onDelete}
+              onToggle={onToggle}
+            />
+          ) : null}
         </PopoverContent>
       </Popover>
     </div>
@@ -519,6 +552,7 @@ function CalendarEventChip({
 
 function CalendarEventPopover({
   item,
+  todayKey,
   busy,
   canWrite,
   onClose,
@@ -527,6 +561,7 @@ function CalendarEventPopover({
   onToggle,
 }: {
   item: SerializedFollowUp;
+  todayKey: string;
   busy: boolean;
   canWrite: boolean;
   onClose: () => void;
@@ -534,7 +569,7 @@ function CalendarEventPopover({
   onDelete: () => void;
   onToggle: () => void;
 }) {
-  const urgency = calendarUrgency(item.dueDate);
+  const urgency = calendarUrgency(item.dueDate, todayKey);
   const href = linkHref(item);
   const label = linkLabel(item);
   const source = sourceLabel(item.source);
@@ -602,7 +637,7 @@ function CalendarEventPopover({
               />
               <div className="min-w-0">
                 <dt className="sr-only">Due</dt>
-                <dd className={cn(dueToneClass(item.dueDate))}>
+                <dd className={cn(dueToneClass(item.dueDate, todayKey))}>
                   {format(parseISO(item.dueDate), "EEE, MMM d, yyyy")}
                 </dd>
               </div>

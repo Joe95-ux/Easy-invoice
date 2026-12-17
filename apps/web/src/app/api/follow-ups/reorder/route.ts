@@ -20,6 +20,12 @@ export async function POST(request: Request) {
   const parsed = reorderFollowUpsSchema.safeParse(body);
   if (!parsed.success) return validationError(parsed.error);
 
-  const items = await reorderFollowUps(member.companyId, parsed.data.orderedIds);
-  return NextResponse.json({ followUps: items.map(serializeFollowUp) });
+  try {
+    const items = await reorderFollowUps(member.companyId, parsed.data.orderedIds);
+    return NextResponse.json({ followUps: items.map(serializeFollowUp) });
+  } catch (error) {
+    console.error("[POST /api/follow-ups/reorder]", error);
+    const message = error instanceof Error ? error.message : "Failed to reorder follow-ups";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
 }
